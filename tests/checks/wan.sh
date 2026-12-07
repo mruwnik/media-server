@@ -10,9 +10,10 @@ cd "$(dirname "$0")/.."
 
 section "WAN IP (public DNS vs egress)"
 
+IPV4='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
 egress=$(curl -s --max-time 10 https://api.ipify.org 2>/dev/null)
-if [ -z "$egress" ]; then
-    warn "egress IP lookup failed" "api.ipify.org gave nothing"
+if ! [[ $egress =~ $IPV4 ]]; then
+    warn "egress IP lookup failed" "api.ipify.org gave no IPv4 address"
     finish
     exit
 fi
@@ -20,7 +21,7 @@ fi
 for name in ahiru.pl media.ahiru.pl git.ahiru.pl; do
     # A public resolver, not blocky: blocky maps media.ahiru.pl to the LAN IP.
     dns=$(dig +short +time=5 +tries=2 @1.1.1.1 "$name" A 2>/dev/null | tail -1)
-    if [ -z "$dns" ]; then
+    if ! [[ $dns =~ $IPV4 ]]; then
         warn "$name DNS lookup failed"
     elif [ "$dns" = "$egress" ]; then
         pass "$name A = egress IP ($egress)"

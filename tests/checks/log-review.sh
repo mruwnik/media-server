@@ -28,7 +28,10 @@ Known chronic issues, do not alert on these:
 
 Reply with exactly one first line, OK or ALERT. After ALERT, give at most 10 findings, one line each, most important first, each self-contained and specific (what, when, which IP/unit). After OK, give nothing.
 EOF
-SYSTEM=${SYSTEM//@WAN_IP@/$(curl -s --max-time 10 https://api.ipify.org || echo unknown)}
+# Strict IPv4 or "unknown": the response must not become prompt text.
+wan_ip=$(curl -s --max-time 10 https://api.ipify.org 2>/dev/null || true)
+[[ $wan_ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || wan_ip=unknown
+SYSTEM=${SYSTEM//@WAN_IP@/$wan_ip}
 
 if [ ! -r "$KEY_FILE" ]; then
     skip "LLM log review" "no readable $KEY_FILE"
