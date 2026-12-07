@@ -88,7 +88,6 @@ in
   systemd.tmpfiles.rules = [
     "d /media/data/backups 0755 ${primaryUser} users -"
     "d /media/data/backups/ahiru-state 0700 ${primaryUser} users -"
-    "d /media/data/.ahiru-state-staging 0700 root root -"
     "z /etc/filen-secrets 0600 root root -"
   ];
 
@@ -163,7 +162,7 @@ in
   # Archives state that lives outside backups/ so filen-sync uploads it. The
   # uploader never overwrites, so each archive gets a new dated name, written
   # only when its content changed (sorted tar + gzip -n are byte-stable), and
-  # built outside the uploaded tree so a half-written file is never seen.
+  # built in a staging dir the uploader skips, so it never sees half a file.
   # Locally only the newest two per source are kept; the cloud keeps all.
   # Copied live: an sqlite file caught mid-write can be torn. Left out as
   # re-creatable: acme certs, samba passdb, crowdsec, caches, mpd.db/state,
@@ -177,15 +176,18 @@ in
       Nice = 19;
       IOSchedulingClass = "idle";
       ProtectSystem = "strict";
-      ReadWritePaths = [ "/media/data/backups/ahiru-state" "/media/data/.ahiru-state-staging" ];
+      ReadWritePaths = [ "/media/data/backups/ahiru-state" ];
       PrivateTmp = true;
       PrivateNetwork = true;
       NoNewPrivileges = true;
     };
     script = ''
       set -euo pipefail
-      stage=/media/data/.ahiru-state-staging
       dest=/media/data/backups/ahiru-state
+      # Same filesystem as dest, so the final mv is an atomic rename; the
+      # uploader skips it.
+      stage=$dest/.staging
+      mkdir -p -m 0700 "$stage"
       archive() {
         local name="$1"; shift
         local new="$stage/$name.tar.gz" dir="$dest/$name" rc=0 latest

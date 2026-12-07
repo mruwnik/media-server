@@ -1,7 +1,10 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { differences, accept } = require("./filen_backup.js");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { differences, accept, walk } = require("./filen_backup.js");
 
 const entry = (size, mtime) => ({ cloud: size, local: [size, mtime] });
 
@@ -83,4 +86,14 @@ test.describe("accept scope", () => {
       assert.deepEqual(accept(manifest, local, arg), expected);
     });
   }
+});
+
+test("walk skips .staging dirs anywhere, so half-written files are never seen", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "filen-walk-"));
+  for (const f of ["ahiru-state/.staging/x.tar.gz", "dan/repos/github/.staging/r.bundle", "dan/repos/github/r.bundle"]) {
+    fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    fs.writeFileSync(path.join(root, f), "x");
+  }
+  assert.deepEqual([...walk(root).files.keys()], ["/dan/repos/github/r.bundle"]);
+  fs.rmSync(root, { recursive: true });
 });

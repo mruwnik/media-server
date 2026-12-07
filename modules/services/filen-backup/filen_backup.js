@@ -31,8 +31,9 @@ function walk(dir, rel = "", out = { files: new Map(), symlinks: new Set() }) {
   for (const entry of entries) {
     const abs = path.join(dir, entry.name);
     const r = `${rel}/${entry.name}`;
-    // Left behind by the old `filen sync`.
-    if (entry.name.startsWith(".filenignore")) continue;
+    // .filenignore*: left behind by the old `filen sync`. .staging: backup
+    // jobs build files there and rename them out only when complete.
+    if (entry.name.startsWith(".filenignore") || (entry.name === ".staging" && entry.isDirectory())) continue;
     // Not uploaded, but the old two-way sync put symlink targets in the cloud.
     if (entry.isSymbolicLink()) out.symlinks.add(r);
     else if (entry.isDirectory()) walk(abs, r, out);
@@ -158,4 +159,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { differences, accept };
+module.exports = { differences, accept, walk };
