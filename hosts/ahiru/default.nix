@@ -17,6 +17,7 @@
     ../../modules/services/git.nix
     ../../modules/services/dns.nix
     ../../modules/services/backup.nix
+    ../../modules/services/github-mirror.nix
     ../../modules/services/mcp.nix
     ../../modules/services/mail.nix
     ../../modules/services/updates.nix

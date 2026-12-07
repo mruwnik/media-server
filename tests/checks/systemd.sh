@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 SERVICES="nginx mpd mympd rtorrent flood calibre-web radicale mcp"
 # Periodic oneshots driven by timers — checked via their .timer (the services
 # themselves are inactive between runs, so is-active on them would be wrong).
-TIMERS="filen-sync ahiru-state-backup blackbox-recorder health-check nixos-update-check anime-check mcp-update ahiru-blog-update mpd-rescan"
+TIMERS="filen-sync ahiru-state-backup blackbox-recorder health-check nixos-update-check anime-check mcp-update ahiru-blog-update mpd-rescan github-mirror"
 
 section "services active"
 for unit in $SERVICES; do
