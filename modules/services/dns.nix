@@ -11,9 +11,11 @@
     webdav.filen.io
   '';
 
-  # Open DNS port
-  networking.firewall.allowedUDPPorts = [ 53 ];
-  networking.firewall.allowedTCPPorts = [ 53 ];
+  # LAN only: a forwarded or DMZ'd 53 would make this an open resolver.
+  networking.firewall.extraCommands = ''
+    iptables -A nixos-fw -s 192.168.0.0/24 -p udp --dport 53 -j nixos-fw-accept
+    iptables -A nixos-fw -s 192.168.0.0/24 -p tcp --dport 53 -j nixos-fw-accept
+  '';
 
   services.blocky = {
     enable = true;
