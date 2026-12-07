@@ -27,6 +27,8 @@ let
     SystemCallArchitectures = "native";
     SystemCallFilter = [ "@system-service" "~@privileged" ];
   };
+  # Allowed keys come from the running system (updates.nix), never the repo.
+  verifyCommit = "git -c gpg.ssh.allowedSignersFile=/etc/git/allowed_signers -c gpg.ssh.program=${pkgs.openssh}/bin/ssh-keygen verify-commit";
 in
 {
   # ============================================================
@@ -84,14 +86,29 @@ in
     };
 
     script = ''
+      set -euo pipefail
       if [ ! -d /var/lib/mcp/repo/.git ]; then
         echo "Cloning raspberry-mcp repository..."
-        git clone https://github.com/mruwnik/raspberry-mcp.git /var/lib/mcp/repo
+        git clone --no-checkout https://github.com/mruwnik/raspberry-mcp.git /var/lib/mcp/repo
+        cd /var/lib/mcp/repo
+        REMOTE=$(git rev-parse origin/master)
+        if ! ${verifyCommit} "$REMOTE"; then
+          echo "REFUSED: $REMOTE is not signed by a key in /etc/git/allowed_signers"
+          exit 1
+        fi
+        git checkout --detach "$REMOTE"
       else
         echo "Updating raspberry-mcp repository..."
         cd /var/lib/mcp/repo
         git fetch origin
-        git reset --hard origin/master
+        REMOTE=$(git rev-parse origin/master)
+        # Unsigned or not a fast-forward (an old signed commit replayed):
+        # keep running the current checkout; mcp-update alerts.
+        if ${verifyCommit} "$REMOTE" && git merge-base --is-ancestor HEAD "$REMOTE"; then
+          git reset --hard "$REMOTE"
+        else
+          echo "not deploying $REMOTE: unsigned, or not a descendant of $(git rev-parse HEAD)"
+        fi
       fi
     '';
   };
@@ -127,8 +144,17 @@ in
         REMOTE=$(runuser -u mcp -- git rev-parse origin/master)
 
         if [ "$LOCAL" != "$REMOTE" ]; then
+          if ! runuser -u mcp -- ${verifyCommit} "$REMOTE"; then
+            echo "REFUSED: $REMOTE is not signed by a key in /etc/git/allowed_signers"
+            exit 1
+          fi
+          # No rollback to an older signed commit via a force-push.
+          if ! runuser -u mcp -- git merge-base --is-ancestor HEAD "$REMOTE"; then
+            echo "REFUSED: $REMOTE is not a descendant of $LOCAL"
+            exit 1
+          fi
           echo "Updates found, updating..."
-          runuser -u mcp -- git reset --hard origin/master
+          runuser -u mcp -- git reset --hard "$REMOTE"
           echo "Restarting MCP service..."
           systemctl restart mcp.service
         else

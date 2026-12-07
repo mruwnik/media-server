@@ -12,7 +12,6 @@
 | calibre | 1002 | 1004 | Calibre-web |
 | torrents | 1003 | 1005 | rtorrent |
 | radicale | 1005 | 1006 | Radicale |
-| cryptpad | 1007 | 1008 | CryptPad |
 | git | 1009 | 1010 | Gitea/Forgejo |
 
 ## NixOS Implementation
@@ -55,7 +54,6 @@ users.users.git = {
 };
 users.groups.git.gid = 1010;
 
-# cryptpad - usually created by the service module
 ```
 
 ## Alternative: Fix Permissions

@@ -29,7 +29,7 @@ fi
 if [ -f "$SECRETS_DIR/filen.yaml" ]; then
   echo "  → filen.yaml → /etc/filen-secrets"
   scp -q "$SECRETS_DIR/filen.yaml" "$HOST:/tmp/filen.yaml"
-  REMOTE_COMMANDS+="sudo mv /tmp/filen.yaml /etc/filen-secrets && sudo chmod 600 /etc/filen-secrets; "
+  REMOTE_COMMANDS+="sudo mv /tmp/filen.yaml /etc/filen-secrets && sudo chown root:root /etc/filen-secrets && sudo chmod 600 /etc/filen-secrets; "
 fi
 
 # Update notifications config

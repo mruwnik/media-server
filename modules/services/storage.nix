@@ -168,12 +168,12 @@ in
       /export/Music         192.168.0.0/24(ro,no_subtree_check,insecure)
       /export/Books         192.168.0.0/24(ro,no_subtree_check,insecure)
 
-      # Unsorted - read-write (torrent downloads)
-      /export/Unsorted      192.168.0.0/24(rw,no_subtree_check,insecure,all_squash,anonuid=1001,anongid=1001)
-
-      # Backups - read-write
-      /export/${primaryUser}-backup    192.168.0.0/24(rw,no_subtree_check,insecure,all_squash,anonuid=${toString primaryUid},anongid=${toString primaryUid})
-      /export/nadia         192.168.0.0/24(rw,no_subtree_check,insecure)
+      # Read-only too: no NFS client was seen (2026-12, no nfsdcld client records,
+      # no rmtab, 0 packets on 2049), and rw to the whole LAN with AUTH_SYS let
+      # any LAN device rewrite the torrent watch dir and the backups.
+      /export/Unsorted      192.168.0.0/24(ro,no_subtree_check,insecure,all_squash,anonuid=1001,anongid=1001)
+      /export/${primaryUser}-backup    192.168.0.0/24(ro,no_subtree_check,insecure,all_squash,anonuid=${toString primaryUid},anongid=${toString primaryUid})
+      /export/nadia         192.168.0.0/24(ro,no_subtree_check,insecure)
     '';
   };
 

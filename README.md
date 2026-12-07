@@ -44,7 +44,7 @@ NixOS configuration for **ahiru** - a Raspberry Pi 4 home server running at [ahi
 │       ├── dns.nix        # Blocky DNS
 │       ├── websites.nix   # Hugo blog auto-deploy
 │       ├── mail.nix       # msmtp outbound mail
-│       ├── backup.nix     # Filen cloud backup (rclone)
+│       ├── backup.nix     # Filen cloud backup (upload-only)
 │       ├── mcp.nix        # MCP server
 │       ├── updates.nix    # Update notification emails
 │       └── monitoring.nix # Health alerts (disk, temp, services)
@@ -102,27 +102,10 @@ Partition the HDD (p1 ext4 root, p2 ext4 data), put their UUIDs in
 `rsync -aHAXSx --numeric-ids`, then build and boot the generation
 (the initrd carries the root UUID; the cmdline has no `root=`).
 
-### 4. Add SSH key to GitHub
-
-After reboot, the system generates an SSH key and displays it:
-
-```text
-==============================================
-  SSH KEY GENERATED - ADD TO GITHUB
-==============================================
-
-ssh-ed25519 AAAAC3... dan@ahiru
-
-Add this key at: https://github.com/settings/ssh/new
-==============================================
-```
-
-If you miss it, view with: `cat ~/.ssh/id_ed25519.pub`
-
-### 5. Clone and rebuild
+### 4. Clone and rebuild
 
 ```bash
-git clone git@github.com:mruwnik/media-server.git ~/nixos
+git clone https://github.com/mruwnik/media-server.git ~/nixos
 cd ~/nixos
 sudo nixos-rebuild switch --flake .#ahiru
 ```
@@ -130,6 +113,25 @@ sudo nixos-rebuild switch --flake .#ahiru
 ### Customization
 
 To use a different primary username, edit `modules/common/users.nix` and change the `primaryUser` block before building the base image.
+
+## Filen backup differences
+
+`filen-sync` uploads only files the cloud has never had. It never overwrites,
+deletes or downloads anything. When a file changes or disappears on either
+side, it lists the file in `/var/lib/filen-backup/report.tsv` (`kind<TAB>path`, paths
+relative to `/media/data/backups`). The hourly health check alerts once per
+new entry and then sends a daily reminder while any entries remain.
+
+```bash
+filen-backup report                    # what differs, and how
+filen-backup accept /dan/repos         # accept local changes/deletions under a path
+filen-backup accept --all              # accept every local change
+```
+
+Accepting records the current local state as seen; it uploads nothing, so the
+cloud keeps the original version. Accepts are logged to the journal
+(`journalctl -t filen-backup-accept`). Cloud-side entries (`changed-in-cloud`,
+`missing-in-cloud`, `only-in-cloud`) can't be accepted: fix them in Filen.
 
 ## Major NixOS Version Upgrades
 
@@ -239,17 +241,10 @@ ssh dan@ahiru.pl "cd ~/nixos && sudo nixos-rebuild switch --flake .#ahiru"
 
 This generates `/etc/msmtprc` from mail secrets.
 
-### 4. Initialize services
+### 4. Verify
 
 ```bash
-# Initialize Filen sync (first time only - installs CLI and sets up)
-ssh dan@ahiru.pl "sudo systemctl start filen-init"
-```
-
-### 5. Verify
-
-```bash
-# Check Filen sync status
+# Check the Filen backup
 ssh dan@ahiru.pl "sudo systemctl status filen-sync"
 
 # Test outbound email

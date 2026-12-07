@@ -1,124 +1,174 @@
 { config, lib, pkgs, ... }:
 
 let
-  # Primary user name for SSH key path
-  primaryUser = config.ahiru.primaryUser.name;
-
-  # Shell function to apply theme patches (used by both services)
-  applyThemePatches = ''
-    apply_theme_patches() {
-      local blog_dir="$1"
-      echo "Applying theme patches..."
-      cp /etc/ahiru-blog/theme-patches/partials/head.html "$blog_dir/themes/cactus/layouts/partials/head.html"
-      cp /etc/ahiru-blog/theme-patches/partials/footer.html "$blog_dir/themes/cactus/layouts/partials/footer.html"
-      cp /etc/ahiru-blog/theme-patches/posts/single.html "$blog_dir/themes/cactus/layouts/posts/single.html"
-      mkdir -p "$blog_dir/themes/cactus/layouts/notes"
-      cp /etc/ahiru-blog/theme-patches/notes/single.html "$blog_dir/themes/cactus/layouts/notes/single.html"
-    }
+  # ahiru-blog is private: a read-only deploy key (already on GitHub, generated
+  # by hand in /var/lib/ahiru-blog/.ssh), used only for this repo.
+  blogRepo = "git@github-ahiru-blog:mruwnik/ahiru-blog.git";
+  blogDir = "/var/www/ahiru";
+  # Built sites live in siteDir/<commit>; nginx serves siteDir/current.
+  siteDir = "/var/www/ahiru-site";
+  blogSshConfig = pkgs.writeText "blog-ssh-config" ''
+    Host github-ahiru-blog
+      HostName github.com
+      User git
+      IdentityFile /var/lib/ahiru-blog/.ssh/deploy_ed25519
+      IdentitiesOnly yes
+      StrictHostKeyChecking yes
+      UserKnownHostsFile ${pkgs.writeText "github-known-hosts" "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"}
   '';
+
+  # git + hugo build whatever lands on GitHub every 5 min; confine them to
+  # the checkout.
+  blogServiceConfig = {
+    User = "blog";
+    Group = "blog";
+    CacheDirectory = "blog";
+    StateDirectory = "ahiru-blog";
+    StateDirectoryMode = "0700";
+    ReadWritePaths = [ blogDir siteDir ];
+    CapabilityBoundingSet = "";
+    LockPersonality = true;
+    NoNewPrivileges = true;
+    PrivateDevices = true;
+    PrivateTmp = true;
+    ProtectClock = true;
+    ProtectControlGroups = true;
+    ProtectHome = true;
+    ProtectHostname = true;
+    ProtectKernelLogs = true;
+    ProtectKernelModules = true;
+    ProtectKernelTunables = true;
+    ProtectProc = "invisible";
+    ProtectSystem = "strict";
+    RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    SystemCallArchitectures = "native";
+    SystemCallFilter = [ "@system-service" "~@privileged" ];
+  };
+  blogEnvironment = {
+    HOME = "/var/lib/ahiru-blog";
+    HUGO_CACHEDIR = "/var/cache/blog/hugo";
+  };
+
+  # Builds into a fresh dir and swaps the `current` symlink with a rename, so
+  # nginx never serves a half-built or stale-file-carrying tree. The dir name
+  # includes the theme patches, so changing them rebuilds too.
+  patchesId = builtins.substring 0 12 (builtins.hashString "sha256"
+    (lib.concatMapStrings (f: builtins.readFile (../../static/theme-patches + "/${f}")) themePatches));
+  themePatches = [ "partials/head.html" "partials/footer.html" "posts/single.html" "notes/single.html" ];
 in
 {
-  # ahiru.pl blog - auto-clone and build from git
-  systemd.services.ahiru-blog = {
-    description = "Clone and build ahiru.pl Hugo blog";
+  # ahiru.pl blog: fetch (network, but not to this host or the LAN) and
+  # build (no network) are separate units, so repo-controlled hugo config
+  # can neither reach internal services nor exfiltrate. hugo's exec and
+  # remote-fetch allowlists are pinned from the environment, which wins
+  # over the repo's config; the theme needs neither (libsass is built in).
+  systemd.services.ahiru-blog-fetch = {
+    description = "Fetch the ahiru.pl blog repo";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
-    wantedBy = [ "multi-user.target" ];
-
-    path = [ pkgs.git pkgs.hugo pkgs.openssh ];
-
-    serviceConfig = {
+    path = [ pkgs.git pkgs.openssh ];
+    environment = blogEnvironment;
+    serviceConfig = blogServiceConfig // {
       Type = "oneshot";
-      RemainAfterExit = true;
-      User = "root";
-      Group = "root";
+      ReadWritePaths = [ blogDir ];
+      # DNS goes through nscd's socket, so github.com still resolves.
+      IPAddressDeny = [
+        "127.0.0.0/8" "::1/128" "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16"
+        "169.254.0.0/16" "fe80::/10" "fc00::/7"
+      ];
     };
-
     script = ''
       set -euo pipefail
-      ${applyThemePatches}
-
-      BLOG_DIR="/var/www/ahiru"
-      export GIT_SSH_COMMAND="ssh -i /home/${primaryUser}/.ssh/id_ed25519 -o UserKnownHostsFile=/root/.ssh/known_hosts"
-
-      # Clone or pull
-      if [ ! -d "$BLOG_DIR/.git" ]; then
-        echo "Cloning ahiru-blog..."
-        rm -rf "$BLOG_DIR"
-        git clone --recurse-submodules git@github.com:mruwnik/ahiru-blog.git "$BLOG_DIR"
+      cd ${blogDir}
+      if [ ! -d .git ]; then
+        find . -mindepth 1 -delete
+        git clone --recurse-submodules ${blogRepo} .
+        exit 0
       fi
-
-      apply_theme_patches "$BLOG_DIR"
-
-      # Build with Hugo (in-place)
-      cd "$BLOG_DIR"
-      hugo --minify
-
-      # Set permissions for nginx
-      chown -R nginx:nginx "$BLOG_DIR"
-      echo "Blog built successfully"
+      git config --unset core.sshCommand || true
+      git remote set-url origin ${blogRepo}
+      git fetch origin
+      if git show-ref --verify --quiet refs/remotes/origin/main; then
+        REMOTE=$(git rev-parse origin/main)
+      else
+        REMOTE=$(git rev-parse origin/master)
+      fi
+      if [ "$(git rev-parse HEAD)" != "$REMOTE" ]; then
+        git reset --hard "$REMOTE"
+        git submodule update --init --recursive
+      fi
     '';
   };
 
-  # Timer to rebuild blog every 5 minutes
   systemd.timers.ahiru-blog-update = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*:0/5";  # Every 5 minutes
+      OnCalendar = "*:0/5";
       Persistent = true;
     };
   };
 
   systemd.services.ahiru-blog-update = {
-    description = "Update ahiru.pl blog";
-    after = [ "network-online.target" ];
-    wants = [ "network-online.target" ];
-
-    path = [ pkgs.git pkgs.hugo pkgs.openssh ];
-
-    serviceConfig = {
-      Type = "oneshot";
-      User = "root";
-      Group = "root";
+    description = "Build the ahiru.pl blog";
+    # Also on boot/switch, so a new nginx root or patch set is built at once.
+    wantedBy = [ "multi-user.target" ];
+    requires = [ "ahiru-blog-fetch.service" ];
+    after = [ "ahiru-blog-fetch.service" ];
+    path = [ pkgs.git pkgs.hugo ];
+    environment = blogEnvironment // {
+      HUGO_SECURITY_EXEC_ALLOW = "none";
+      HUGO_SECURITY_HTTP_URLS = "none";
     };
-
+    serviceConfig = blogServiceConfig // {
+      Type = "oneshot";
+      PrivateNetwork = true;
+    };
     script = ''
       set -euo pipefail
-      ${applyThemePatches}
+      cd ${blogDir}
+      build="$(git rev-parse HEAD)-${patchesId}"
+      [ "$(readlink ${siteDir}/current || true)" != "$build" ] || exit 0
 
-      BLOG_DIR="/var/www/ahiru"
-      export GIT_SSH_COMMAND="ssh -i /home/${primaryUser}/.ssh/id_ed25519 -o UserKnownHostsFile=/root/.ssh/known_hosts"
+      # install, not cp: the store copies are 0444, which a non-root cp can't overwrite.
+      for f in ${lib.concatStringsSep " " themePatches}; do
+        install -D -m 0644 "/etc/ahiru-blog/theme-patches/$f" "themes/cactus/layouts/$f"
+      done
 
-      if [ -d "$BLOG_DIR/.git" ]; then
-        cd "$BLOG_DIR"
-        git fetch origin
-
-        # Determine remote branch (main or master)
-        if git show-ref --verify --quiet refs/remotes/origin/main; then
-          REMOTE_BRANCH="origin/main"
-        else
-          REMOTE_BRANCH="origin/master"
-        fi
-
-        LOCAL=$(git rev-parse HEAD)
-        REMOTE=$(git rev-parse "$REMOTE_BRANCH")
-
-        if [ "$LOCAL" != "$REMOTE" ]; then
-          echo "Updates found, rebuilding..."
-          git reset --hard "$REMOTE_BRANCH"
-          git submodule update --init --recursive
-
-          apply_theme_patches "$BLOG_DIR"
-
-          hugo --minify
-          chown -R nginx:nginx "$BLOG_DIR"
-          echo "Blog updated"
-        else
-          echo "No updates"
-        fi
-      fi
+      rm -rf "${siteDir}/$build"
+      hugo --minify --destination "${siteDir}/$build"
+      ln -sfn "$build" ${siteDir}/current.new
+      mv -T ${siteDir}/current.new ${siteDir}/current
+      find ${siteDir} -mindepth 1 -maxdepth 1 ! -name "$build" ! -name current -exec rm -rf {} +
     '';
   };
+
+  users.users.blog = {
+    isSystemUser = true;
+    group = "blog";
+    description = "ahiru.pl blog builder";
+    home = "/var/lib/ahiru-blog";
+  };
+  users.groups.blog = {};
+
+  # The checkout used to be nginx-owned and built by root (nginx -> root via
+  # git hooks/config). Re-own it once.
+  system.activationScripts.blogOwnership = lib.stringAfter [ "users" ] ''
+    mkdir -p ${blogDir}
+    [ "$(stat -c %U ${blogDir})" = blog ] || chown -R -h blog:blog ${blogDir}
+    # The deploy key was created root-owned by hand.
+    [ ! -d /var/lib/ahiru-blog ] || chown -R -h blog:blog /var/lib/ahiru-blog
+    # nginx serves ${siteDir}/current from this switch on, before the first
+    # build: seed it with the last in-place build so there's no 404 window.
+    if [ ! -e ${siteDir}/current ] && [ -d ${blogDir}/public ]; then
+      mkdir -p ${siteDir}
+      cp -a ${blogDir}/public ${siteDir}/seed
+      ln -sfn seed ${siteDir}/current
+      chown -R -h blog:blog ${siteDir}
+    fi
+  '';
 
   # Theme patches for Hugo compatibility (deprecated analytics removed, custom layouts)
   environment.etc."ahiru-blog/theme-patches/partials/head.html".source = ../../static/theme-patches/partials/head.html;
@@ -164,7 +214,10 @@ in
 
   # Ensure directories exist
   systemd.tmpfiles.rules = [
+    "d /var/lib/ahiru-blog/.ssh 0700 blog blog -"
+    "L+ /var/lib/ahiru-blog/.ssh/config - - - - ${blogSshConfig}"
     "d /var/www 0755 nginx nginx -"
+    "d ${siteDir} 0755 blog blog -"
     "d /var/www/media 0755 nginx nginx -"
   ];
 }

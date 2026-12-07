@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# backups.sh — the filen-sync backup is armed, last ran successfully, and ran
-# recently. A silently-stalled backup is the classic "looks healthy, isn't".
+# backups.sh — the filen-sync backup is armed, last ran successfully, ran
+# recently, and found no files that changed or vanished on either side (it
+# never propagates those, only reports them). A silently-stalled backup is the
+# classic "looks healthy, isn't".
 set -uo pipefail
 cd "$(dirname "$0")/.."
 . ./lib.sh
@@ -57,5 +59,34 @@ case "$state" in
         fi
         ;;
 esac
+
+REPORT=/var/lib/filen-backup/report.tsv
+STATE=/var/lib/health-check
+PREV=$STATE/filen-report.prev.tsv
+REMINDED=$STATE/filen-report.reminded
+if [ ! -r "$REPORT" ]; then
+    skip "backup differences" "no readable $REPORT yet"
+else
+    # Alert once per new difference (vs the last check), plus a daily
+    # reminder while any remain; `filen-backup accept` clears local ones.
+    new=$(sort "$REPORT" | comm -23 - <(sort "$PREV" 2>/dev/null || true))
+    total=$(grep -c . "$REPORT" || true)
+    for kind in $(printf '%s\n' "$new" | cut -f1 | sort -u); do
+        n=$(printf '%s\n' "$new" | grep -c "^$kind	")
+        eg=$(printf '%s\n' "$new" | grep "^$kind	" | head -3 | cut -f2 | paste -sd, -)
+        fail "backup: $n new file(s) $kind (not propagated; filen-backup report / accept)" "$eg"
+    done
+    [ -n "$new" ] && [ -w "$STATE" ] && touch "$REMINDED"
+    if [ -z "$new" ] && [ "$total" -gt 0 ] && [ -n "$(find "$REMINDED" -mmin -1440 2>/dev/null)" ]; then
+        pass "backup: $total known difference(s), reminded within the day"
+    elif [ -z "$new" ] && [ "$total" -gt 0 ]; then
+        fail "backup: $total unaccepted difference(s) still pending" "filen-backup report"
+        [ -w "$STATE" ] && touch "$REMINDED"
+    elif [ "$total" -eq 0 ]; then
+        pass "backup: local and cloud agree with the upload manifest"
+    fi
+    # Only the monitor (root) advances the baseline; a manual run just shows.
+    [ -w "$STATE" ] && cp "$REPORT" "$PREV"
+fi
 
 finish

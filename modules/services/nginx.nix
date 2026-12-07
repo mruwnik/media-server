@@ -41,6 +41,23 @@ in
       }
       limit_req_zone $login_limit_key zone=login:1m rate=5r/m;
       limit_req_status 429;
+
+      # Basic-auth guessing on media.ahiru.pl. nginx can't limit only failed
+      # logins, so this caps all requests per outside IP; the burst covers
+      # album-art and cover-thumbnail grids. LAN gets an empty key (unlimited).
+      geo $auth_limit_lan {
+        default        0;
+        192.168.0.0/24 1;
+      }
+      map $auth_limit_lan $auth_limit_key {
+        1       "";
+        default $binary_remote_addr;
+      }
+      limit_req_zone $auth_limit_key zone=auth:1m rate=5r/s;
+      # Unauthenticated OAuth dynamic client registration on ahiru.pl.
+      limit_req_zone $auth_limit_key zone=register:1m rate=5r/m;
+      # OAuth authorize/token: a real login flow is a handful of requests.
+      limit_req_zone $auth_limit_key zone=oauth:1m rate=10r/m;
     '';
 
     # Catch-all default server: reject requests that don't match a known vhost
@@ -56,7 +73,9 @@ in
     virtualHosts."ahiru.pl" = {
       enableACME = true;
       forceSSL = true;
-      root = "/var/www/ahiru/public";
+      # A symlink committed to the blog repo would otherwise serve any file
+      # nginx can read; only the `current` swap link in the root is allowed.
+      root = "/var/www/ahiru-site/current";
 
       locations."/" = {
         tryFiles = "$uri $uri/ =404";
@@ -66,6 +85,7 @@ in
       # Custom 404 page
       extraConfig = ''
         error_page 404 /404.html;
+        disable_symlinks on from=$document_root;
       '';
 
       # Local MCP server - /mcp (manages its own auth)
@@ -82,18 +102,21 @@ in
         proxyPass = "http://127.0.0.1:3001/authorize";
         extraConfig = ''
           proxy_intercept_errors off;
+          limit_req zone=oauth burst=10 nodelay;
         '';
       };
       locations."/token" = {
         proxyPass = "http://127.0.0.1:3001/token";
         extraConfig = ''
           proxy_intercept_errors off;
+          limit_req zone=oauth burst=10 nodelay;
         '';
       };
       locations."/register" = {
         proxyPass = "http://127.0.0.1:3001/register";
         extraConfig = ''
           proxy_intercept_errors off;
+          limit_req zone=register burst=3 nodelay;
         '';
       };
       locations."/login" = {
@@ -116,6 +139,9 @@ in
       enableACME = true;
       forceSSL = true;
       root = "/var/www/media";
+      extraConfig = ''
+        limit_req zone=auth burst=200 nodelay;
+      '';
 
       # Static files
       locations."/" = {

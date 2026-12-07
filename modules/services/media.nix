@@ -5,8 +5,10 @@ let
   bookLibrary = "/media/data/Books";
 in
 {
-  # Open port for MPD HTTP stream (direct access from LAN)
-  networking.firewall.allowedTCPPorts = [ 8030 ];
+  # MPD HTTP stream: LAN only, it has no auth.
+  networking.firewall.extraCommands = ''
+    iptables -A nixos-fw -s 192.168.0.0/24 -p tcp --dport 8030 -j nixos-fw-accept
+  '';
 
   # ============================================================
   # Calibre-web - Ebook library web interface

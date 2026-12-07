@@ -29,6 +29,8 @@ tests/
     resources.sh    CPU temp + memory (fail past thresholds) + load (WARN)
     host.sh         disk usage + disk SMART vs baseline + under-voltage/throttling
     public.sh       blog/portal/auth-gate via the real domains (DNS+TLS)  [takes -u]
+    wan.sh          ahiru.pl/media/git A records == the Pi's egress IP (stale DNS after an
+                    ISP IP change). Pi-only
     security.sh     compromise tripwires (outbound from service users, blocked
                     rtorrent destinations, execs by services via auditd)
     log-review.sh   daily: Claude reads yesterday's log-review digest (key in
@@ -75,7 +77,7 @@ you want those checks.
 - `mpd.sh` expects `:8030` to be streaming — it `FAIL`s when nothing is playing.
 - **Used by `monitoring.nix`:** the hourly health-check copies this `tests/`
   tree into the nix store and runs the subset
-  `systemd calibre media mpd torrent backups resources host public`, piping the
+  `systemd calibre media mpd torrent backups resources host public wan security`, piping the
   failures to `notify.sh`. It replaced the old inline alerting +
   `/root/test-services.sh`. Thresholds + `notify_email` come from
   `/etc/monitoring-config`. No dedup — a persistent failure re-alerts hourly.
