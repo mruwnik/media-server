@@ -60,7 +60,6 @@ in
     # - calibre (calibre-web)
     # - torrents (rtorrent)
     # - radicale
-    # - forgejo creates its own
-    # - cryptpad creates its own
+    # - git (git.nix: SSH-only git-shell behind git.ahiru.pl, no web UI)
   };
 }

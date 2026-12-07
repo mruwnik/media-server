@@ -29,7 +29,7 @@ tests/
     resources.sh    CPU temp + memory (fail past thresholds) + load (WARN)
     host.sh         disk usage + disk SMART vs baseline + under-voltage/throttling
     public.sh       blog/portal/auth-gate via the real domains (DNS+TLS)  [takes -u]
-    wan.sh          public A records == the Pi's egress IP (stale DNS after an
+    wan.sh          ahiru.pl/media/git A records == the Pi's egress IP (stale DNS after an
                     ISP IP change). Pi-only
     security.sh     compromise tripwires (outbound from service users, blocked
                     rtorrent destinations, execs by services via auditd)

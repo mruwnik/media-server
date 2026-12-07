@@ -6,7 +6,6 @@
 - `ahiru.pl.conf` - Main domain config
 - `git.ahiru.pl.conf` - Gitea reverse proxy
 - `media.conf` - Media services (calibre, radicale, torrents, rompr)
-- `cryptpad.conf` - CryptPad (docs.ahiru.pl + secure.docs.ahiru.pl)
 - `www/` - Static web content
 
 ## Domains & SSL
@@ -16,8 +15,6 @@
 | ahiru.pl | Main landing | docs.ahiru.pl cert |
 | media.ahiru.pl | /books, /radicale, /music, /torrents | separate cert |
 | git.ahiru.pl | Gitea | separate cert |
-| docs.ahiru.pl | CryptPad main | shared with secure.* |
-| secure.docs.ahiru.pl | CryptPad sandbox | shared with docs.* |
 
 ## NixOS Implementation
 

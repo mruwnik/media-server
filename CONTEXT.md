@@ -38,7 +38,6 @@ sda                 4.8TB     (USB HDD)
 | Radicale | Running | At /radicale |
 | Gitea | Running | At git.ahiru.pl |
 | Pi-hole | Running | DNS ad-blocking |
-| CryptPad | Running | At docs.ahiru.pl |
 | nginx | Running | Reverse proxy + certbot SSL |
 
 ## Data Directories (/media/data)
@@ -60,7 +59,7 @@ git/          (bare repos)
 ## Network
 
 - Domain: ahiru.pl
-- Subdomains: git.ahiru.pl, docs.ahiru.pl, media.ahiru.pl
+- Subdomains: git.ahiru.pl, media.ahiru.pl
 - Public IP from ISP with port forwarding
 - Ports: 80, 443, 445 (SMB), 8030 (Icecast)
 
@@ -106,4 +105,3 @@ folder2ram mounted:
 - torrents
 - radicale
 - git
-- cryptpad

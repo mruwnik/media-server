@@ -15,7 +15,6 @@ Each subfolder contains the relevant files and a README explaining migration ste
 | [mpd/](mpd/) | Music streaming | (data on /media/data/Music) |
 | [radicale/](radicale/) | CalDAV | users list |
 | [gitea/](gitea/) | Git hosting | passwords, repos list |
-| [cryptpad/](cryptpad/) | Encrypted docs | config.js |
 | [dns/](dns/) | Ad-blocking | (migrate to Blocky) |
 | [users/](users/) | System users | UID/GID mappings |
 | [cron/](cron/) | Scheduled tasks | custom jobs, timers |
@@ -30,7 +29,6 @@ These directories stay in place, just need correct permissions:
 - `/media/data/Unsorted/` - Torrent staging + rtorrent session
 - `/media/data/calendar/` - Radicale CalDAV data
 - `/media/data/git/` - Forgejo repos + data
-- `/media/data/cryptpad/` - CryptPad data
 - `/media/data/backups/` - User backups
 
 ## Sensitive Files (gitignored)
