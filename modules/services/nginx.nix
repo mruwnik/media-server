@@ -71,7 +71,9 @@ in
     virtualHosts."ahiru.pl" = {
       enableACME = true;
       forceSSL = true;
-      root = "/var/www/ahiru/public";
+      # A symlink committed to the blog repo would otherwise serve any file
+      # nginx can read; only the `current` swap link in the root is allowed.
+      root = "/var/www/ahiru-site/current";
 
       locations."/" = {
         tryFiles = "$uri $uri/ =404";
@@ -81,6 +83,7 @@ in
       # Custom 404 page
       extraConfig = ''
         error_page 404 /404.html;
+        disable_symlinks on from=$document_root;
       '';
 
       # Local MCP server - /mcp (manages its own auth)

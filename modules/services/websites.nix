@@ -5,6 +5,8 @@ let
   # by hand in /var/lib/ahiru-blog/.ssh), used only for this repo.
   blogRepo = "git@github-ahiru-blog:mruwnik/ahiru-blog.git";
   blogDir = "/var/www/ahiru";
+  # Built sites live in siteDir/<commit>; nginx serves siteDir/current.
+  siteDir = "/var/www/ahiru-site";
   blogSshConfig = pkgs.writeText "blog-ssh-config" ''
     Host github-ahiru-blog
       HostName github.com
@@ -23,7 +25,7 @@ let
     CacheDirectory = "blog";
     StateDirectory = "ahiru-blog";
     StateDirectoryMode = "0700";
-    ReadWritePaths = [ blogDir ];
+    ReadWritePaths = [ blogDir siteDir ];
     CapabilityBoundingSet = "";
     LockPersonality = true;
     NoNewPrivileges = true;
@@ -49,6 +51,21 @@ let
     HOME = "/var/lib/ahiru-blog";
     HUGO_CACHEDIR = "/var/cache/blog/hugo";
   };
+
+  # Builds into a fresh dir and swaps the `current` symlink with a rename, so
+  # nginx never serves a half-built or stale-file-carrying tree.
+  buildSite = ''
+    build_site() {
+      local rev out
+      rev=$(git -C "$BLOG_DIR" rev-parse HEAD)
+      out="${siteDir}/$rev"
+      rm -rf "$out"
+      hugo --minify --source "$BLOG_DIR" --destination "$out"
+      ln -sfn "$rev" "${siteDir}/current.new"
+      mv -T "${siteDir}/current.new" "${siteDir}/current"
+      find "${siteDir}" -mindepth 1 -maxdepth 1 ! -name "$rev" ! -name current -exec rm -rf {} +
+    }
+  '';
 
   # Shell function to apply theme patches (used by both services)
   applyThemePatches = ''
@@ -81,6 +98,7 @@ in
     script = ''
       set -euo pipefail
       ${applyThemePatches}
+      ${buildSite}
 
       BLOG_DIR="${blogDir}"
 
@@ -93,9 +111,7 @@ in
 
       apply_theme_patches "$BLOG_DIR"
 
-      # Build with Hugo (in-place)
-      cd "$BLOG_DIR"
-      hugo --minify
+      build_site
       echo "Blog built successfully"
     '';
   };
@@ -124,6 +140,7 @@ in
     script = ''
       set -euo pipefail
       ${applyThemePatches}
+      ${buildSite}
 
       BLOG_DIR="${blogDir}"
 
@@ -150,7 +167,7 @@ in
 
           apply_theme_patches "$BLOG_DIR"
 
-          hugo --minify
+          build_site
           echo "Blog updated"
         else
           echo "No updates"
@@ -168,12 +185,20 @@ in
   users.groups.blog = {};
 
   # The checkout used to be nginx-owned and built by root (nginx -> root via
-  # git hooks/config). Re-own it once; nginx only needs to read public/.
+  # git hooks/config). Re-own it once.
   system.activationScripts.blogOwnership = lib.stringAfter [ "users" ] ''
     mkdir -p ${blogDir}
     [ "$(stat -c %U ${blogDir})" = blog ] || chown -R -h blog:blog ${blogDir}
     # The deploy key was created root-owned by hand.
     [ ! -d /var/lib/ahiru-blog ] || chown -R -h blog:blog /var/lib/ahiru-blog
+    # nginx serves ${siteDir}/current from this switch on, before the first
+    # build: seed it with the last in-place build so there's no 404 window.
+    if [ ! -e ${siteDir}/current ] && [ -d ${blogDir}/public ]; then
+      mkdir -p ${siteDir}
+      cp -a ${blogDir}/public ${siteDir}/seed
+      ln -sfn seed ${siteDir}/current
+      chown -R -h blog:blog ${siteDir}
+    fi
   '';
 
   # Theme patches for Hugo compatibility (deprecated analytics removed, custom layouts)
@@ -223,6 +248,7 @@ in
     "d /var/lib/ahiru-blog/.ssh 0700 blog blog -"
     "L+ /var/lib/ahiru-blog/.ssh/config - - - - ${blogSshConfig}"
     "d /var/www 0755 nginx nginx -"
+    "d ${siteDir} 0755 blog blog -"
     "d /var/www/media 0755 nginx nginx -"
   ];
 }
