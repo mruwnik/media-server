@@ -56,6 +56,8 @@ in
       limit_req_zone $auth_limit_key zone=auth:1m rate=5r/s;
       # Unauthenticated OAuth dynamic client registration on ahiru.pl.
       limit_req_zone $auth_limit_key zone=register:1m rate=5r/m;
+      # OAuth authorize/token: a real login flow is a handful of requests.
+      limit_req_zone $auth_limit_key zone=oauth:1m rate=10r/m;
     '';
 
     # Catch-all default server: reject requests that don't match a known vhost
@@ -100,12 +102,14 @@ in
         proxyPass = "http://127.0.0.1:3001/authorize";
         extraConfig = ''
           proxy_intercept_errors off;
+          limit_req zone=oauth burst=10 nodelay;
         '';
       };
       locations."/token" = {
         proxyPass = "http://127.0.0.1:3001/token";
         extraConfig = ''
           proxy_intercept_errors off;
+          limit_req zone=oauth burst=10 nodelay;
         '';
       };
       locations."/register" = {
