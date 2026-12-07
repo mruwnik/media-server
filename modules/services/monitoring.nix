@@ -16,7 +16,7 @@ let
   # scripts) provides setuid sudo for calibre.sh's write-access drop to calibre.
   checkPath = with pkgs; [
     bash coreutils gawk gnugrep gnused systemd curl smartmontools
-    sqlite iproute2 procps libraspberrypi yq jq msmtp audit
+    sqlite iproute2 procps libraspberrypi yq jq msmtp audit dnsutils
   ] ++ [ config.networking.firewall.package ];
 in
 {
@@ -70,7 +70,7 @@ in
       HC="${healthChecks}"
       # mpd's :8030 stream is a warning (never alerts); the public checks hairpin
       # through the real domains. Drop a check name here to stop monitoring it.
-      CHECKS="systemd calibre media mpd torrent backups resources host public security"
+      CHECKS="systemd calibre media mpd torrent backups resources host public wan security"
 
       fails="$(mktemp)"
       trap 'rm -f "$fails"' EXIT
