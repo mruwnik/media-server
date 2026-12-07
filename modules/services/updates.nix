@@ -2,6 +2,9 @@
 
 let
   primaryUser = config.ahiru.primaryUser.name;
+  # The fetched tree must not be able to vouch for itself: keys and the
+  # verifier both come from the running system, never from the repo.
+  verifyCommit = "git -c gpg.ssh.allowedSignersFile=/etc/git/allowed_signers -c gpg.ssh.program=${pkgs.openssh}/bin/ssh-keygen verify-commit";
 
   # Closure-aware analyzer: given the old and new flake.lock and a working
   # directory holding the updated flake, emits an email body to stdout.
@@ -26,6 +29,11 @@ in
       RandomizedDelaySec = "1h";  # Spread load
     };
   };
+
+  # Keys allowed to sign what gets deployed (nixos-update-check, mcp-update).
+  environment.etc."git/allowed_signers".text = ''
+    github@ahiru.pl ${lib.concatStringsSep " " (lib.take 2 (lib.splitString " " (lib.head config.ahiru.primaryUser.authorizedKeys)))}
+  '';
 
   systemd.services.nixos-update-check = {
     description = "Auto-update NixOS from git and notify via email";
@@ -88,12 +96,7 @@ in
       # Get current and remote commits
       LOCAL=$(git rev-parse HEAD)
 
-      # Detect remote branch
-      if git show-ref --verify --quiet refs/remotes/origin/main; then
-        REMOTE_BRANCH="origin/main"
-      else
-        REMOTE_BRANCH="origin/master"
-      fi
+      REMOTE_BRANCH="origin/master"
       REMOTE=$(git rev-parse "$REMOTE_BRANCH")
 
       # Check for config repo updates
@@ -105,11 +108,13 @@ in
 
         echo "Found $COMMITS_BEHIND new commit(s) - pulling and rebuilding..."
 
-        # Pull changes
-        git pull --ff-only origin "$(echo $REMOTE_BRANCH | sed 's|origin/||')" 2>&1 | tee -a "$LOG_FILE"
-
-        # Rebuild
-        if nixos-rebuild switch --flake .#ahiru 2>&1 | tee -a "$LOG_FILE"; then
+        if ! ${verifyCommit} "$REMOTE" 2>&1 | tee -a "$LOG_FILE"; then
+          echo "REFUSED: $REMOTE is not signed by a key in /etc/git/allowed_signers" | tee -a "$LOG_FILE"
+          CONFIG_UPDATED="failed"
+        # The verified commit, not whatever origin points at by now.
+        elif ! git merge --ff-only "$REMOTE" 2>&1 | tee -a "$LOG_FILE"; then
+          CONFIG_UPDATED="failed"
+        elif nixos-rebuild switch --flake .#ahiru 2>&1 | tee -a "$LOG_FILE"; then
           echo "Rebuild successful"
           CONFIG_UPDATED="success"
         else
