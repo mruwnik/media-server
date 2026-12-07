@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# backups.sh — the filen-sync backup is armed, last ran successfully, and ran
-# recently. A silently-stalled backup is the classic "looks healthy, isn't".
+# backups.sh — the filen-sync backup is armed, last ran successfully, ran
+# recently, and found no files that changed or vanished on either side (it
+# never propagates those, only reports them). A silently-stalled backup is the
+# classic "looks healthy, isn't".
 set -uo pipefail
 cd "$(dirname "$0")/.."
 . ./lib.sh
@@ -57,5 +59,19 @@ case "$state" in
         fi
         ;;
 esac
+
+REPORT=/var/lib/filen/report.tsv
+if [ ! -r "$REPORT" ]; then
+    skip "backup differences" "no readable $REPORT yet"
+else
+    # One alert line per kind of difference, with a few example paths.
+    kinds=$(cut -f1 "$REPORT" | sort -u)
+    for kind in $kinds; do
+        n=$(grep -c "^$kind	" "$REPORT")
+        eg=$(grep "^$kind	" "$REPORT" | head -3 | cut -f2 | paste -sd, -)
+        fail "backup: $n file(s) $kind (not propagated)" "$eg"
+    done
+    [ -z "$kinds" ] && pass "backup: local and cloud agree with the upload manifest"
+fi
 
 finish

@@ -2,20 +2,22 @@
 
 let
   primaryUser = config.ahiru.primaryUser.name;
-  filenCli = "@filen/cli@0.0.39";
+  filenSdkVersion = "0.3.12";
 in
 {
   # ============================================================
-  # Backup - Filen CLI (native end-to-end encrypted cloud sync)
+  # Backup - Filen (end-to-end encrypted cloud), upload-only
   # ============================================================
-  # One-way upload of /media/data/backups to /backups on Filen. localBackup
-  # never deletes cloud files, so wiping the local copy (it is NFS-writable
-  # from the LAN) can't wipe the cloud one.
+  # filen_backup.js uploads files from /media/data/backups that the cloud
+  # has never had, and nothing else. No Filen sync mode guarantees that
+  # (localBackup and localToCloud re-upload changed files over the cloud
+  # copy), and the local tree is writable over NFS. Local or cloud-side
+  # changes and deletions only land in /var/lib/filen/report.tsv, which
+  # tests/checks/backups.sh alerts on.
   # Credentials stored in /etc/filen-secrets (copy secrets/filen.yaml to Pi)
 
   environment.systemPackages = [ pkgs.nodejs_22 ];
 
-  # Ensure directories exist (primaryUser owns backups and filen working dir)
   systemd.tmpfiles.rules = [
     "d /media/data/backups 0755 ${primaryUser} users -"
     "d /media/data/backups/ahiru-state 0700 ${primaryUser} users -"
@@ -23,97 +25,46 @@ in
     "d /var/lib/filen 0700 ${primaryUser} users -"
   ];
 
-  # Configure Filen at activation (runs as root, sets up for primaryUser)
-  system.activationScripts.filen-setup = {
-    text = ''
-      SECRETS="/etc/filen-secrets"
-      FILEN_DIR="/var/lib/filen"
-
-      # Ensure filen directory exists with correct ownership
-      mkdir -p "$FILEN_DIR"
-      mkdir -p "$FILEN_DIR/.config"
-      mkdir -p "$FILEN_DIR/filen-cli"
-      chown -R ${primaryUser}:users "$FILEN_DIR"
-      chmod 700 "$FILEN_DIR"
-
-      if [ -f "$SECRETS" ]; then
-        FILEN_USER=$(${pkgs.yq}/bin/yq -r '.filen_user' "$SECRETS")
-
-        # Create sync pairs config - only backups, uploaded to /backups
-        cat > "$FILEN_DIR/syncPairs.json" << EOF
-[
-  {
-    "local": "/media/data/backups",
-    "remote": "/backups",
-    "syncMode": "localBackup",
-    "alias": "backups"
-  }
-]
-EOF
-        chown ${primaryUser}:users "$FILEN_DIR/syncPairs.json"
-        chmod 600 "$FILEN_DIR/syncPairs.json"
-        echo "Filen configured for $FILEN_USER (running as ${primaryUser})"
-      else
-        echo "Warning: $SECRETS not found, Filen not configured"
-      fi
-    '';
-  };
-
-  # ============================================================
-  # Filen sync service - runs all configured sync pairs
-  # ============================================================
   systemd.services.filen-sync = {
-    description = "Sync data with Filen cloud";
+    description = "Upload new backup files to Filen";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
+    unitConfig.RequiresMountsFor = "/media/data";
 
-    path = [ pkgs.nodejs_22 pkgs.bash pkgs.coreutils pkgs.gnused pkgs.gnugrep ];
+    path = [ pkgs.nodejs_22 ];
 
     serviceConfig = {
       Type = "oneshot";
       User = primaryUser;
       Group = "users";
       WorkingDirectory = "/var/lib/filen";
+      Environment = "HOME=/var/lib/filen";
       ExecStart = pkgs.writeShellScript "filen-sync" ''
         set -euo pipefail
 
-        export PATH="${pkgs.nodejs_22}/bin:$PATH"
-        export HOME="/var/lib/filen"
-        export FILEN_CLI_DATA_DIR="/var/lib/filen/filen-cli"
-        FILEN="/var/lib/filen/node_modules/.bin/filen"
-
-        # Install filen if needed
-        if [ ! -x "$FILEN" ]; then
-          echo "Installing Filen CLI..."
-          cd /var/lib/filen
-          ${pkgs.nodejs_22}/bin/npm install --save-exact ${filenCli}
+        installed=$(node -p 'require("./node_modules/@filen/sdk/package.json").version' 2>/dev/null || true)
+        if [ "$installed" != ${filenSdkVersion} ]; then
+          npm install --save-exact @filen/sdk@${filenSdkVersion}
         fi
 
-        # Load credentials as environment variables (Filen CLI auth method)
-        if [ -f /etc/filen-secrets ]; then
-          export FILEN_EMAIL=$(${pkgs.yq}/bin/yq -r '.filen_user' /etc/filen-secrets)
-          export FILEN_PASSWORD=$(${pkgs.yq}/bin/yq -r '.filen_password' /etc/filen-secrets)
-        else
+        if [ ! -f /etc/filen-secrets ]; then
           echo "Error: /etc/filen-secrets not found"
           exit 1
         fi
+        FILEN_EMAIL=$(${pkgs.yq}/bin/yq -r '.filen_user' /etc/filen-secrets)
+        FILEN_PASSWORD=$(${pkgs.yq}/bin/yq -r '.filen_password' /etc/filen-secrets)
+        export FILEN_EMAIL FILEN_PASSWORD
 
-        echo "Starting Filen sync as $FILEN_EMAIL..."
-        $FILEN sync /var/lib/filen/syncPairs.json
-
-        echo "Filen sync complete."
+        node ${./filen_backup.js} /var/lib/filen/node_modules /media/data/backups /backups /var/lib/filen
       '';
-      StandardOutput = "journal";
-      StandardError = "journal";
     };
   };
 
-  # Sync timer - every 15 minutes
   systemd.timers.filen-sync = {
-    description = "Regular sync with Filen";
+    description = "Regular upload to Filen";
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*:0/15";  # Every 15 minutes
+      OnCalendar = "*:0/15";
       Persistent = true;
     };
   };
@@ -121,17 +72,18 @@ EOF
   # ============================================================
   # Service state -> /media/data/backups/ahiru-state (then Filen)
   # ============================================================
-  # Archives state that lives outside backups/ so filen-sync picks it up.
-  # Whole tarballs under fixed names, not a mirror: localBackup never deletes
-  # in the cloud, so a mirror's restore would resurrect deleted calendar
-  # entries and stale loose git refs. Built outside the synced tree and
-  # moved in, so a sync never uploads a half-written archive.
+  # Archives state that lives outside backups/ so filen-sync uploads it. The
+  # uploader never overwrites, so each archive gets a new dated name, written
+  # only when its content changed (sorted tar + gzip -n are byte-stable), and
+  # built outside the uploaded tree so a half-written file is never seen.
+  # Locally only the newest two per source are kept; the cloud keeps all.
   # Copied live: an sqlite file caught mid-write can be torn. Left out as
-  # re-creatable: acme certs, samba passdb, crowdsec, caches, /var/lib/nixos.
+  # re-creatable: acme certs, samba passdb, crowdsec, caches, mpd.db/state,
+  # /var/lib/nixos.
   systemd.services.ahiru-state-backup = {
     description = "Archive service state into the Filen backup tree";
     unitConfig.RequiresMountsFor = "/media/data";
-    path = [ pkgs.gnutar pkgs.gzip ];
+    path = [ pkgs.gnutar pkgs.gzip pkgs.diffutils ];
     serviceConfig = {
       Type = "oneshot";
       Nice = 19;
@@ -146,23 +98,32 @@ EOF
       set -euo pipefail
       stage=/media/data/.ahiru-state-staging
       dest=/media/data/backups/ahiru-state
-      # Unchanged sources give byte-identical archives (sorted, gzip -n), so
-      # Filen's hash check skips the re-upload.
       archive() {
         local name="$1"; shift
-        local rc=0
+        local new="$stage/$name.tar.gz" dir="$dest/$name" rc=0 latest
         tar -C / --sort=name --warning=no-file-changed --use-compress-program="gzip -n" \
-          -cf "$stage/$name.tar.gz" "$@" || rc=$?
+          -cf "$new" "$@" || rc=$?
         # tar exits 1 when a file changed while being read; the copy is still usable.
         [ "$rc" -le 1 ]
+        mkdir -p "$dir"
         # dan-only: filen-sync runs as dan; these hold MCP tokens and the flood secret.
-        chown ${primaryUser}:users "$stage/$name.tar.gz"
-        chmod 0600 "$stage/$name.tar.gz"
-        mv "$stage/$name.tar.gz" "$dest/$name.tar.gz"
+        chown ${primaryUser}:users "$dir" "$new"
+        chmod 0700 "$dir"
+        chmod 0600 "$new"
+        latest=$(ls -1 "$dir" | tail -1)
+        if [ -n "$latest" ] && cmp -s "$new" "$dir/$latest"; then
+          rm "$new"
+          return
+        fi
+        mv "$new" "$dir/$(date +%Y%m%dT%H%M%S).tar.gz"
+        ls -1 "$dir" | head -n -2 | sed "s|^|$dir/|" | xargs -r rm --
       }
-      archive git media/data/git
-      archive calendar media/data/calendar
-      archive mpd var/lib/mpd
+      for repo in /media/data/git/repos/*/*.git; do
+        owner=$(basename "$(dirname "$repo")")
+        archive "git-$owner-$(basename "$repo" .git)" "''${repo#/}"
+      done
+      archive calendar --exclude=.Radicale.cache --exclude=.Radicale.lock media/data/calendar
+      archive mpd --exclude=mpd.db --exclude=state var/lib/mpd
       archive mcp --exclude=.venv --exclude=.cache var/lib/mcp
       archive mympd --exclude=cover var/lib/private/mympd
       archive calibre-web var/lib/calibre-web
@@ -175,59 +136,6 @@ EOF
     timerConfig = {
       OnCalendar = "*-*-* 03:40:00";
       Persistent = true;
-    };
-  };
-
-  # ============================================================
-  # Manual initialization service (run once to set up)
-  # ============================================================
-  systemd.services.filen-init = {
-    description = "Initialize Filen sync (run once)";
-    after = [ "network-online.target" ];
-    wants = [ "network-online.target" ];
-
-    path = [ pkgs.nodejs_22 pkgs.bash pkgs.coreutils pkgs.gnused pkgs.gnugrep ];
-
-    serviceConfig = {
-      Type = "oneshot";
-      User = primaryUser;
-      Group = "users";
-      WorkingDirectory = "/var/lib/filen";
-      ExecStart = pkgs.writeShellScript "filen-init" ''
-        set -euo pipefail
-
-        export PATH="${pkgs.nodejs_22}/bin:$PATH"
-        export HOME="/var/lib/filen"
-        export FILEN_CLI_DATA_DIR="/var/lib/filen/filen-cli"
-
-        echo "Installing Filen CLI..."
-        cd /var/lib/filen
-        ${pkgs.nodejs_22}/bin/npm install --save-exact ${filenCli}
-
-        FILEN="/var/lib/filen/node_modules/.bin/filen"
-
-        # Load credentials as environment variables (Filen CLI auth method)
-        if [ -f /etc/filen-secrets ]; then
-          export FILEN_EMAIL=$(${pkgs.yq}/bin/yq -r '.filen_user' /etc/filen-secrets)
-          export FILEN_PASSWORD=$(${pkgs.yq}/bin/yq -r '.filen_password' /etc/filen-secrets)
-          echo "Authenticating as $FILEN_EMAIL..."
-        else
-          echo "Error: /etc/filen-secrets not found"
-          exit 1
-        fi
-
-        # Create remote directory
-        echo "Creating remote /backups directory..."
-        $FILEN mkdir /backups 2>/dev/null || true
-
-        # Run initial sync
-        echo "Running initial sync..."
-        $FILEN sync /var/lib/filen/syncPairs.json
-
-        echo "Filen initialization complete."
-      '';
-      StandardOutput = "journal";
-      StandardError = "journal";
     };
   };
 }

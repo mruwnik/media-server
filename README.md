@@ -44,7 +44,7 @@ NixOS configuration for **ahiru** - a Raspberry Pi 4 home server running at [ahi
 │       ├── dns.nix        # Blocky DNS
 │       ├── websites.nix   # Hugo blog auto-deploy
 │       ├── mail.nix       # msmtp outbound mail
-│       ├── backup.nix     # Filen cloud backup (rclone)
+│       ├── backup.nix     # Filen cloud backup (upload-only)
 │       ├── mcp.nix        # MCP server
 │       ├── updates.nix    # Update notification emails
 │       └── monitoring.nix # Health alerts (disk, temp, services)
@@ -222,17 +222,11 @@ ssh dan@ahiru.pl "cd ~/nixos && sudo nixos-rebuild switch --flake .#ahiru"
 
 This generates `/etc/msmtprc` from mail secrets.
 
-### 4. Initialize services
+### 4. Verify
 
 ```bash
-# Initialize Filen sync (first time only - installs CLI and sets up)
-ssh dan@ahiru.pl "sudo systemctl start filen-init"
-```
-
-### 5. Verify
-
-```bash
-# Check Filen sync status
+# Check the Filen backup (upload-only; differences it refuses to propagate
+# are in /var/lib/filen/report.tsv and alert via the health check)
 ssh dan@ahiru.pl "sudo systemctl status filen-sync"
 
 # Test outbound email
