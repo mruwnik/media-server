@@ -83,7 +83,9 @@ def main():
     p.add_argument("repos", nargs="*")
     args = p.parse_args()
 
-    stage = args.mirrors / ".staging"
+    # Inside the bundles tree: link() can't cross the separate ReadWritePaths
+    # mounts. filen_backup.js skips it.
+    stage = args.bundles / ".staging"
     stage.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
     sources = [(n, f"https://github.com/{args.user}/{n}.git", None) for n in args.repos] + [
@@ -97,6 +99,9 @@ def main():
         except subprocess.CalledProcessError as e:
             failed.append(name)
             print(f"{name}: {e.stderr.strip()}", file=sys.stderr)
+        except OSError as e:
+            failed.append(name)
+            print(f"{name}: {e}", file=sys.stderr)
     if failed:
         sys.exit(f"failed: {' '.join(failed)}")
 
