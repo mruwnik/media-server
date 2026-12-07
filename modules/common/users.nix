@@ -32,40 +32,6 @@ in
   };
 
   config = {
-    # Generate SSH key for primary user on first boot
-    system.activationScripts.primaryUserSshKey = ''
-      keyfile="/home/${cfg.name}/.ssh/id_ed25519"
-      sshdir="/home/${cfg.name}/.ssh"
-      marker="/var/lib/first-boot-ssh-key-shown"
-
-      if [[ ! -f "$keyfile" ]]; then
-        mkdir -p "$sshdir"
-        ${pkgs.openssh}/bin/ssh-keygen -t ed25519 -f "$keyfile" -N "" -C "${cfg.name}@ahiru"
-        chown -R ${toString cfg.uid}:100 "$sshdir"
-        chmod 700 "$sshdir"
-        chmod 600 "$keyfile"
-        chmod 644 "$keyfile.pub"
-      fi
-
-      # Show the key once after first generation (for adding to GitHub)
-      if [[ -f "$keyfile.pub" && ! -f "$marker" ]]; then
-        echo ""
-        echo "=============================================="
-        echo "  SSH KEY GENERATED - ADD TO GITHUB"
-        echo "=============================================="
-        echo ""
-        cat "$keyfile.pub"
-        echo ""
-        echo "Add this key at: https://github.com/settings/ssh/new"
-        echo ""
-        echo "Then clone the config repo:"
-        echo "  git clone git@github.com:mruwnik/media-server.git ~/nixos-config"
-        echo ""
-        echo "=============================================="
-        touch "$marker"
-      fi
-    '';
-
     # Main user
     users.users.${cfg.name} = {
       isNormalUser = true;

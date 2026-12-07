@@ -34,13 +34,13 @@ in
 
     path = with pkgs; [
       git
-      openssh
       nix
       coreutils
       gnugrep
       diffutils
       msmtp
       nixos-rebuild
+      util-linux
       gnutar
       analyzeFlakeUpdate
     ];
@@ -81,8 +81,8 @@ in
 
       cd "$NIXOS_DIR"
 
-      # Fetch latest from remote
-      export GIT_SSH_COMMAND="ssh -i /home/${primaryUser}/.ssh/id_ed25519 -o UserKnownHostsFile=/root/.ssh/known_hosts -o StrictHostKeyChecking=accept-new"
+      # As the owner, so root doesn't leave a root-owned .git/config behind.
+      runuser -u ${primaryUser} -- git remote set-url origin https://github.com/mruwnik/media-server.git
       git fetch origin
 
       # Get current and remote commits

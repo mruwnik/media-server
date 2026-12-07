@@ -102,27 +102,10 @@ Partition the HDD (p1 ext4 root, p2 ext4 data), put their UUIDs in
 `rsync -aHAXSx --numeric-ids`, then build and boot the generation
 (the initrd carries the root UUID; the cmdline has no `root=`).
 
-### 4. Add SSH key to GitHub
-
-After reboot, the system generates an SSH key and displays it:
-
-```text
-==============================================
-  SSH KEY GENERATED - ADD TO GITHUB
-==============================================
-
-ssh-ed25519 AAAAC3... dan@ahiru
-
-Add this key at: https://github.com/settings/ssh/new
-==============================================
-```
-
-If you miss it, view with: `cat ~/.ssh/id_ed25519.pub`
-
-### 5. Clone and rebuild
+### 4. Clone and rebuild
 
 ```bash
-git clone git@github.com:mruwnik/media-server.git ~/nixos
+git clone https://github.com/mruwnik/media-server.git ~/nixos
 cd ~/nixos
 sudo nixos-rebuild switch --flake .#ahiru
 ```

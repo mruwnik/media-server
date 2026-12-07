@@ -1,8 +1,7 @@
 { config, lib, pkgs, ... }:
 
 let
-  # Primary user name for SSH key path
-  primaryUser = config.ahiru.primaryUser.name;
+  blogRepo = "https://github.com/mruwnik/ahiru-blog.git";
 
   # Shell function to apply theme patches (used by both services)
   applyThemePatches = ''
@@ -25,7 +24,7 @@ in
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
 
-    path = [ pkgs.git pkgs.hugo pkgs.openssh ];
+    path = [ pkgs.git pkgs.hugo ];
 
     serviceConfig = {
       Type = "oneshot";
@@ -39,13 +38,12 @@ in
       ${applyThemePatches}
 
       BLOG_DIR="/var/www/ahiru"
-      export GIT_SSH_COMMAND="ssh -i /home/${primaryUser}/.ssh/id_ed25519 -o UserKnownHostsFile=/root/.ssh/known_hosts"
 
       # Clone or pull
       if [ ! -d "$BLOG_DIR/.git" ]; then
         echo "Cloning ahiru-blog..."
         rm -rf "$BLOG_DIR"
-        git clone --recurse-submodules git@github.com:mruwnik/ahiru-blog.git "$BLOG_DIR"
+        git clone --recurse-submodules ${blogRepo} "$BLOG_DIR"
       fi
 
       apply_theme_patches "$BLOG_DIR"
@@ -74,7 +72,7 @@ in
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
 
-    path = [ pkgs.git pkgs.hugo pkgs.openssh ];
+    path = [ pkgs.git pkgs.hugo ];
 
     serviceConfig = {
       Type = "oneshot";
@@ -87,10 +85,10 @@ in
       ${applyThemePatches}
 
       BLOG_DIR="/var/www/ahiru"
-      export GIT_SSH_COMMAND="ssh -i /home/${primaryUser}/.ssh/id_ed25519 -o UserKnownHostsFile=/root/.ssh/known_hosts"
 
       if [ -d "$BLOG_DIR/.git" ]; then
         cd "$BLOG_DIR"
+        git remote set-url origin ${blogRepo}
         git fetch origin
 
         # Determine remote branch (main or master)
