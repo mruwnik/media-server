@@ -18,6 +18,8 @@ in
   # Ensure directories exist (primaryUser owns backups and filen working dir)
   systemd.tmpfiles.rules = [
     "d /media/data/backups 0755 ${primaryUser} users -"
+    "d /media/data/backups/ahiru-state 0700 ${primaryUser} users -"
+    "d /media/data/.ahiru-state-staging 0700 root root -"
     "d /var/lib/filen 0700 ${primaryUser} users -"
   ];
 
@@ -112,6 +114,66 @@ EOF
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*:0/15";  # Every 15 minutes
+      Persistent = true;
+    };
+  };
+
+  # ============================================================
+  # Service state -> /media/data/backups/ahiru-state (then Filen)
+  # ============================================================
+  # Archives state that lives outside backups/ so filen-sync picks it up.
+  # Whole tarballs under fixed names, not a mirror: localBackup never deletes
+  # in the cloud, so a mirror's restore would resurrect deleted calendar
+  # entries and stale loose git refs. Built outside the synced tree and
+  # moved in, so a sync never uploads a half-written archive.
+  # Copied live: an sqlite file caught mid-write can be torn. Left out as
+  # re-creatable: acme certs, samba passdb, crowdsec, caches, /var/lib/nixos.
+  systemd.services.ahiru-state-backup = {
+    description = "Archive service state into the Filen backup tree";
+    unitConfig.RequiresMountsFor = "/media/data";
+    path = [ pkgs.gnutar pkgs.gzip ];
+    serviceConfig = {
+      Type = "oneshot";
+      Nice = 19;
+      IOSchedulingClass = "idle";
+      ProtectSystem = "strict";
+      ReadWritePaths = [ "/media/data/backups/ahiru-state" "/media/data/.ahiru-state-staging" ];
+      PrivateTmp = true;
+      PrivateNetwork = true;
+      NoNewPrivileges = true;
+    };
+    script = ''
+      set -euo pipefail
+      stage=/media/data/.ahiru-state-staging
+      dest=/media/data/backups/ahiru-state
+      # Unchanged sources give byte-identical archives (sorted, gzip -n), so
+      # Filen's hash check skips the re-upload.
+      archive() {
+        local name="$1"; shift
+        local rc=0
+        tar -C / --sort=name --warning=no-file-changed --use-compress-program="gzip -n" \
+          -cf "$stage/$name.tar.gz" "$@" || rc=$?
+        # tar exits 1 when a file changed while being read; the copy is still usable.
+        [ "$rc" -le 1 ]
+        # dan-only: filen-sync runs as dan; these hold MCP tokens and the flood secret.
+        chown ${primaryUser}:users "$stage/$name.tar.gz"
+        chmod 0600 "$stage/$name.tar.gz"
+        mv "$stage/$name.tar.gz" "$dest/$name.tar.gz"
+      }
+      archive git media/data/git
+      archive calendar media/data/calendar
+      archive mpd var/lib/mpd
+      archive mcp --exclude=.venv --exclude=.cache var/lib/mcp
+      archive mympd --exclude=cover var/lib/private/mympd
+      archive calibre-web var/lib/calibre-web
+      archive flood var/lib/flood
+    '';
+  };
+
+  systemd.timers.ahiru-state-backup = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 03:40:00";
       Persistent = true;
     };
   };
