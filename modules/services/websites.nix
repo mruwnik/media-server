@@ -2,17 +2,50 @@
 
 let
   blogRepo = "https://github.com/mruwnik/ahiru-blog.git";
+  blogDir = "/var/www/ahiru";
+
+  # git + hugo build whatever lands on GitHub every 5 min; confine them to
+  # the checkout.
+  blogServiceConfig = {
+    User = "blog";
+    Group = "blog";
+    CacheDirectory = "blog";
+    ReadWritePaths = [ blogDir ];
+    CapabilityBoundingSet = "";
+    LockPersonality = true;
+    NoNewPrivileges = true;
+    PrivateDevices = true;
+    PrivateTmp = true;
+    ProtectClock = true;
+    ProtectControlGroups = true;
+    ProtectHome = true;
+    ProtectHostname = true;
+    ProtectKernelLogs = true;
+    ProtectKernelModules = true;
+    ProtectKernelTunables = true;
+    ProtectProc = "invisible";
+    ProtectSystem = "strict";
+    RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    SystemCallArchitectures = "native";
+    SystemCallFilter = [ "@system-service" "~@privileged" ];
+  };
+  blogEnvironment = {
+    HOME = "/var/cache/blog";
+    HUGO_CACHEDIR = "/var/cache/blog/hugo";
+  };
 
   # Shell function to apply theme patches (used by both services)
   applyThemePatches = ''
     apply_theme_patches() {
       local blog_dir="$1"
       echo "Applying theme patches..."
-      cp /etc/ahiru-blog/theme-patches/partials/head.html "$blog_dir/themes/cactus/layouts/partials/head.html"
-      cp /etc/ahiru-blog/theme-patches/partials/footer.html "$blog_dir/themes/cactus/layouts/partials/footer.html"
-      cp /etc/ahiru-blog/theme-patches/posts/single.html "$blog_dir/themes/cactus/layouts/posts/single.html"
-      mkdir -p "$blog_dir/themes/cactus/layouts/notes"
-      cp /etc/ahiru-blog/theme-patches/notes/single.html "$blog_dir/themes/cactus/layouts/notes/single.html"
+      # install, not cp: the store copies are 0444, which a non-root cp can't overwrite.
+      for f in partials/head.html partials/footer.html posts/single.html notes/single.html; do
+        install -D -m 0644 "/etc/ahiru-blog/theme-patches/$f" "$blog_dir/themes/cactus/layouts/$f"
+      done
     }
   '';
 in
@@ -25,24 +58,23 @@ in
     wantedBy = [ "multi-user.target" ];
 
     path = [ pkgs.git pkgs.hugo ];
+    environment = blogEnvironment;
 
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      User = "root";
-      Group = "root";
-    };
+    } // blogServiceConfig;
 
     script = ''
       set -euo pipefail
       ${applyThemePatches}
 
-      BLOG_DIR="/var/www/ahiru"
+      BLOG_DIR="${blogDir}"
 
       # Clone or pull
       if [ ! -d "$BLOG_DIR/.git" ]; then
         echo "Cloning ahiru-blog..."
-        rm -rf "$BLOG_DIR"
+        find "$BLOG_DIR" -mindepth 1 -delete
         git clone --recurse-submodules ${blogRepo} "$BLOG_DIR"
       fi
 
@@ -51,9 +83,6 @@ in
       # Build with Hugo (in-place)
       cd "$BLOG_DIR"
       hugo --minify
-
-      # Set permissions for nginx
-      chown -R nginx:nginx "$BLOG_DIR"
       echo "Blog built successfully"
     '';
   };
@@ -73,18 +102,17 @@ in
     wants = [ "network-online.target" ];
 
     path = [ pkgs.git pkgs.hugo ];
+    environment = blogEnvironment;
 
     serviceConfig = {
       Type = "oneshot";
-      User = "root";
-      Group = "root";
-    };
+    } // blogServiceConfig;
 
     script = ''
       set -euo pipefail
       ${applyThemePatches}
 
-      BLOG_DIR="/var/www/ahiru"
+      BLOG_DIR="${blogDir}"
 
       if [ -d "$BLOG_DIR/.git" ]; then
         cd "$BLOG_DIR"
@@ -109,7 +137,6 @@ in
           apply_theme_patches "$BLOG_DIR"
 
           hugo --minify
-          chown -R nginx:nginx "$BLOG_DIR"
           echo "Blog updated"
         else
           echo "No updates"
@@ -117,6 +144,20 @@ in
       fi
     '';
   };
+
+  users.users.blog = {
+    isSystemUser = true;
+    group = "blog";
+    description = "ahiru.pl blog builder";
+  };
+  users.groups.blog = {};
+
+  # The checkout used to be nginx-owned and built by root (nginx -> root via
+  # git hooks/config). Re-own it once; nginx only needs to read public/.
+  system.activationScripts.blogOwnership = lib.stringAfter [ "users" ] ''
+    mkdir -p ${blogDir}
+    [ "$(stat -c %U ${blogDir})" = blog ] || chown -R -h blog:blog ${blogDir}
+  '';
 
   # Theme patches for Hugo compatibility (deprecated analytics removed, custom layouts)
   environment.etc."ahiru-blog/theme-patches/partials/head.html".source = ../../static/theme-patches/partials/head.html;
