@@ -53,126 +53,95 @@ let
   };
 
   # Builds into a fresh dir and swaps the `current` symlink with a rename, so
-  # nginx never serves a half-built or stale-file-carrying tree.
-  buildSite = ''
-    build_site() {
-      local rev out
-      rev=$(git -C "$BLOG_DIR" rev-parse HEAD)
-      out="${siteDir}/$rev"
-      rm -rf "$out"
-      hugo --minify --source "$BLOG_DIR" --destination "$out"
-      ln -sfn "$rev" "${siteDir}/current.new"
-      mv -T "${siteDir}/current.new" "${siteDir}/current"
-      find "${siteDir}" -mindepth 1 -maxdepth 1 ! -name "$rev" ! -name current -exec rm -rf {} +
-    }
-  '';
-
-  # Shell function to apply theme patches (used by both services)
-  applyThemePatches = ''
-    apply_theme_patches() {
-      local blog_dir="$1"
-      echo "Applying theme patches..."
-      # install, not cp: the store copies are 0444, which a non-root cp can't overwrite.
-      for f in partials/head.html partials/footer.html posts/single.html notes/single.html; do
-        install -D -m 0644 "/etc/ahiru-blog/theme-patches/$f" "$blog_dir/themes/cactus/layouts/$f"
-      done
-    }
-  '';
+  # nginx never serves a half-built or stale-file-carrying tree. The dir name
+  # includes the theme patches, so changing them rebuilds too.
+  patchesId = builtins.substring 0 12 (builtins.hashString "sha256"
+    (lib.concatMapStrings (f: builtins.readFile (../../static/theme-patches + "/${f}")) themePatches));
+  themePatches = [ "partials/head.html" "partials/footer.html" "posts/single.html" "notes/single.html" ];
 in
 {
-  # ahiru.pl blog - auto-clone and build from git
-  systemd.services.ahiru-blog = {
-    description = "Clone and build ahiru.pl Hugo blog";
+  # ahiru.pl blog: fetch (network, but not to this host or the LAN) and
+  # build (no network) are separate units, so repo-controlled hugo config
+  # can neither reach internal services nor exfiltrate. hugo's exec and
+  # remote-fetch allowlists are pinned from the environment, which wins
+  # over the repo's config; the theme needs neither (libsass is built in).
+  systemd.services.ahiru-blog-fetch = {
+    description = "Fetch the ahiru.pl blog repo";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
-    wantedBy = [ "multi-user.target" ];
-
-    path = [ pkgs.git pkgs.hugo pkgs.openssh ];
+    path = [ pkgs.git pkgs.openssh ];
     environment = blogEnvironment;
-
-    serviceConfig = {
+    serviceConfig = blogServiceConfig // {
       Type = "oneshot";
-      RemainAfterExit = true;
-    } // blogServiceConfig;
-
+      ReadWritePaths = [ blogDir ];
+      # DNS goes through nscd's socket, so github.com still resolves.
+      IPAddressDeny = [
+        "127.0.0.0/8" "::1/128" "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16"
+        "169.254.0.0/16" "fe80::/10" "fc00::/7"
+      ];
+    };
     script = ''
       set -euo pipefail
-      ${applyThemePatches}
-      ${buildSite}
-
-      BLOG_DIR="${blogDir}"
-
-      # Clone or pull
-      if [ ! -d "$BLOG_DIR/.git" ]; then
-        echo "Cloning ahiru-blog..."
-        find "$BLOG_DIR" -mindepth 1 -delete
-        git clone --recurse-submodules ${blogRepo} "$BLOG_DIR"
+      cd ${blogDir}
+      if [ ! -d .git ]; then
+        find . -mindepth 1 -delete
+        git clone --recurse-submodules ${blogRepo} .
+        exit 0
       fi
-
-      apply_theme_patches "$BLOG_DIR"
-
-      build_site
-      echo "Blog built successfully"
+      git config --unset core.sshCommand || true
+      git remote set-url origin ${blogRepo}
+      git fetch origin
+      if git show-ref --verify --quiet refs/remotes/origin/main; then
+        REMOTE=$(git rev-parse origin/main)
+      else
+        REMOTE=$(git rev-parse origin/master)
+      fi
+      if [ "$(git rev-parse HEAD)" != "$REMOTE" ]; then
+        git reset --hard "$REMOTE"
+        git submodule update --init --recursive
+      fi
     '';
   };
 
-  # Timer to rebuild blog every 5 minutes
   systemd.timers.ahiru-blog-update = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*:0/5";  # Every 5 minutes
+      OnCalendar = "*:0/5";
       Persistent = true;
     };
   };
 
   systemd.services.ahiru-blog-update = {
-    description = "Update ahiru.pl blog";
-    after = [ "network-online.target" ];
-    wants = [ "network-online.target" ];
-
-    path = [ pkgs.git pkgs.hugo pkgs.openssh ];
-    environment = blogEnvironment;
-
-    serviceConfig = {
+    description = "Build the ahiru.pl blog";
+    # Also on boot/switch, so a new nginx root or patch set is built at once.
+    wantedBy = [ "multi-user.target" ];
+    requires = [ "ahiru-blog-fetch.service" ];
+    after = [ "ahiru-blog-fetch.service" ];
+    path = [ pkgs.git pkgs.hugo ];
+    environment = blogEnvironment // {
+      HUGO_SECURITY_EXEC_ALLOW = "none";
+      HUGO_SECURITY_HTTP_URLS = "none";
+    };
+    serviceConfig = blogServiceConfig // {
       Type = "oneshot";
-    } // blogServiceConfig;
-
+      PrivateNetwork = true;
+    };
     script = ''
       set -euo pipefail
-      ${applyThemePatches}
-      ${buildSite}
+      cd ${blogDir}
+      build="$(git rev-parse HEAD)-${patchesId}"
+      [ "$(readlink ${siteDir}/current || true)" != "$build" ] || exit 0
 
-      BLOG_DIR="${blogDir}"
+      # install, not cp: the store copies are 0444, which a non-root cp can't overwrite.
+      for f in ${lib.concatStringsSep " " themePatches}; do
+        install -D -m 0644 "/etc/ahiru-blog/theme-patches/$f" "themes/cactus/layouts/$f"
+      done
 
-      if [ -d "$BLOG_DIR/.git" ]; then
-        cd "$BLOG_DIR"
-        git config --unset core.sshCommand || true
-        git remote set-url origin ${blogRepo}
-        git fetch origin
-
-        # Determine remote branch (main or master)
-        if git show-ref --verify --quiet refs/remotes/origin/main; then
-          REMOTE_BRANCH="origin/main"
-        else
-          REMOTE_BRANCH="origin/master"
-        fi
-
-        LOCAL=$(git rev-parse HEAD)
-        REMOTE=$(git rev-parse "$REMOTE_BRANCH")
-
-        if [ "$LOCAL" != "$REMOTE" ]; then
-          echo "Updates found, rebuilding..."
-          git reset --hard "$REMOTE_BRANCH"
-          git submodule update --init --recursive
-
-          apply_theme_patches "$BLOG_DIR"
-
-          build_site
-          echo "Blog updated"
-        else
-          echo "No updates"
-        fi
-      fi
+      rm -rf "${siteDir}/$build"
+      hugo --minify --destination "${siteDir}/$build"
+      ln -sfn "$build" ${siteDir}/current.new
+      mv -T ${siteDir}/current.new ${siteDir}/current
+      find ${siteDir} -mindepth 1 -maxdepth 1 ! -name "$build" ! -name current -exec rm -rf {} +
     '';
   };
 
