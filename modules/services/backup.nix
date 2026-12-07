@@ -2,23 +2,55 @@
 
 let
   primaryUser = config.ahiru.primaryUser.name;
-  filenSdkVersion = "0.3.12";
   backupRoot = "/media/data/backups";
+  stateDir = "/var/lib/filen-backup";
+
+  # filen_backup.js + the locked @filen/sdk tree, built reproducibly instead of
+  # a runtime `npm install` (no install scripts in the tree).
+  filenBackup = pkgs.buildNpmPackage {
+    pname = "filen-backup";
+    version = "1.0.0";
+    src = ./filen-backup;
+    npmDepsHash = "sha256-XWWFXe2r1wgEimO/KcyXZFwoSGCLylDUWQcDPkFohZE=";
+    npmFlags = [ "--ignore-scripts" ];
+    dontNpmBuild = true;
+    installPhase = ''
+      mkdir -p $out/lib/filen-backup
+      cp -r node_modules filen_backup.js $out/lib/filen-backup/
+    '';
+  };
+  filenBackupJs = "${pkgs.nodejs}/bin/node ${filenBackup}/lib/filen-backup/filen_backup.js";
+
+  # The uploader runs as `filen` with read-only access via ACLs. New files
+  # get the default ACL, but a file created 0600 gets a --- mask, so files
+  # changed since the last pass are re-granted before every upload.
+  filenAcl = pkgs.writeShellScript "filen-backup-acl" ''
+    set -euo pipefail
+    export PATH=${lib.makeBinPath [ pkgs.acl pkgs.findutils pkgs.coreutils pkgs.util-linux ]}
+    mountpoint -q /media/data && [ -d ${backupRoot} ] || exit 0
+    mkdir -p ${stateDir}
+    stamp=${stateDir}/.acl-stamp
+    newer=()
+    [ -e "$stamp" ] && newer=(-cnewer "$stamp")
+    find ${backupRoot} \( -type d -o -type f \) "''${newer[@]}" -exec setfacl -m u:filen:rX,m::rX {} +
+    find ${backupRoot} -type d "''${newer[@]}" -exec setfacl -d -m u:filen:rX {} +
+    # After, not before: setfacl itself bumps ctime.
+    touch "$stamp"
+  '';
 
   # `filen-backup report` / `filen-backup accept <path> | --all` (see README).
   filenBackupCli = pkgs.writeShellScriptBin "filen-backup" ''
     set -euo pipefail
+    [ "$(id -u)" = 0 ] || exec /run/wrappers/bin/sudo "$0" "$@"
     case "''${1:-}" in
       report)
-        cat /var/lib/filen/report.tsv
+        cat ${stateDir}/report.tsv
         ;;
       accept)
         [ $# -eq 2 ] || { echo "usage: filen-backup accept <path under ${backupRoot}> | --all" >&2; exit 2; }
-        as_owner=()
-        [ "$(id -u)" = 0 ] && as_owner=(${pkgs.util-linux}/bin/runuser -u ${primaryUser} --)
         # The lock keeps a running upload from overwriting the manifest.
-        "''${as_owner[@]}" ${pkgs.util-linux}/bin/flock /var/lib/filen/lock \
-          ${pkgs.nodejs_22}/bin/node ${./filen_backup.js} accept ${backupRoot} /var/lib/filen "''${2#${backupRoot}}" \
+        ${pkgs.util-linux}/bin/runuser -u filen -- ${pkgs.util-linux}/bin/flock ${stateDir}/lock \
+          ${filenBackupJs} accept ${backupRoot} ${stateDir} "''${2#${backupRoot}}" \
           | tee >(${pkgs.systemd}/bin/systemd-cat -t filen-backup-accept)
         ;;
       *)
@@ -35,19 +67,29 @@ in
   # filen_backup.js uploads files from /media/data/backups that the cloud
   # has never had, and nothing else. No Filen sync mode guarantees that
   # (localBackup and localToCloud re-upload changed files over the cloud
-  # copy), and the local tree is writable over NFS. Local or cloud-side
-  # changes and deletions only land in /var/lib/filen/report.tsv, which
-  # tests/checks/backups.sh alerts on when new; `filen-backup accept` marks
-  # local changes as seen.
-  # Credentials stored in /etc/filen-secrets (copy secrets/filen.yaml to Pi)
+  # copy). Local or cloud-side changes and deletions only land in
+  # ${stateDir}/report.tsv, which tests/checks/backups.sh alerts on when
+  # new; `filen-backup accept` marks local changes as seen.
+  # Credentials: /etc/filen-secrets (root-only; deploy-secrets.sh copies
+  # secrets/filen.yaml), handed to the unit as a systemd credential.
 
-  environment.systemPackages = [ pkgs.nodejs_22 filenBackupCli ];
+  environment.systemPackages = [ filenBackupCli ];
+
+  users.users.filen = {
+    isSystemUser = true;
+    group = "filen";
+    home = stateDir;
+    description = "Filen backup uploader";
+  };
+  users.groups.filen = {};
+
+  system.activationScripts.filenBackupAcl = lib.stringAfter [ "users" ] "${filenAcl}";
 
   systemd.tmpfiles.rules = [
     "d /media/data/backups 0755 ${primaryUser} users -"
     "d /media/data/backups/ahiru-state 0700 ${primaryUser} users -"
     "d /media/data/.ahiru-state-staging 0700 root root -"
-    "d /var/lib/filen 0700 ${primaryUser} users -"
+    "z /etc/filen-secrets 0600 root root -"
   ];
 
   systemd.services.filen-sync = {
@@ -56,33 +98,53 @@ in
     wants = [ "network-online.target" ];
     unitConfig.RequiresMountsFor = "/media/data";
 
-    path = [ pkgs.nodejs_22 pkgs.util-linux ];
+    path = [ pkgs.util-linux ];
+    environment.HOME = stateDir;
 
     serviceConfig = {
       Type = "oneshot";
-      User = primaryUser;
-      Group = "users";
-      WorkingDirectory = "/var/lib/filen";
-      Environment = "HOME=/var/lib/filen";
+      User = "filen";
+      Group = "filen";
+      StateDirectory = "filen-backup";
+      StateDirectoryMode = "0700";
+      WorkingDirectory = stateDir;
+      LoadCredential = "filen:/etc/filen-secrets";
+      ExecStartPre = "+${filenAcl}";
       ExecStart = pkgs.writeShellScript "filen-sync" ''
         set -euo pipefail
-
-        installed=$(node -p 'require("./node_modules/@filen/sdk/package.json").version' 2>/dev/null || true)
-        if [ "$installed" != ${filenSdkVersion} ]; then
-          npm install --save-exact @filen/sdk@${filenSdkVersion}
-        fi
-
-        if [ ! -f /etc/filen-secrets ]; then
-          echo "Error: /etc/filen-secrets not found"
-          exit 1
-        fi
-        FILEN_EMAIL=$(${pkgs.yq}/bin/yq -r '.filen_user' /etc/filen-secrets)
-        FILEN_PASSWORD=$(${pkgs.yq}/bin/yq -r '.filen_password' /etc/filen-secrets)
+        creds="$CREDENTIALS_DIRECTORY/filen"
+        FILEN_EMAIL=$(${pkgs.yq}/bin/yq -r '.filen_user' "$creds")
+        FILEN_PASSWORD=$(${pkgs.yq}/bin/yq -r '.filen_password' "$creds")
         export FILEN_EMAIL FILEN_PASSWORD
-
-        flock /var/lib/filen/lock \
-          node ${./filen_backup.js} sync /var/lib/filen/node_modules ${backupRoot} /backups /var/lib/filen
+        flock ${stateDir}/lock ${filenBackupJs} sync ${backupRoot} /backups ${stateDir}
       '';
+
+      CapabilityBoundingSet = "";
+      LockPersonality = true;
+      NoNewPrivileges = true;
+      PrivateDevices = true;
+      PrivateTmp = true;
+      ProtectClock = true;
+      ProtectControlGroups = true;
+      ProtectHome = true;
+      ProtectHostname = true;
+      ProtectKernelLogs = true;
+      ProtectKernelModules = true;
+      ProtectKernelTunables = true;
+      ProtectProc = "invisible";
+      ProtectSystem = "strict";
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      RestrictSUIDSGID = true;
+      SystemCallArchitectures = "native";
+      SystemCallFilter = [ "@system-service" "~@privileged" ];
+      # Filen is on the internet; nothing here needs this host or the LAN.
+      # DNS goes through nscd's socket.
+      IPAddressDeny = [
+        "127.0.0.0/8" "::1/128" "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16"
+        "169.254.0.0/16" "fe80::/10" "fc00::/7"
+      ];
     };
   };
 
@@ -132,7 +194,7 @@ in
         # tar exits 1 when a file changed while being read; the copy is still usable.
         [ "$rc" -le 1 ]
         mkdir -p "$dir"
-        # dan-only: filen-sync runs as dan; these hold MCP tokens and the flood secret.
+        # Not world-readable: MCP tokens, flood secret. filen reads them via ACL.
         chown ${primaryUser}:users "$dir" "$new"
         chmod 0700 "$dir"
         chmod 0600 "$new"

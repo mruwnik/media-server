@@ -3,7 +3,7 @@
 // Anything that changed or vanished on either side is written to the report
 // (one "kind<TAB>path" line each) for the health check to alert on.
 //
-// usage: node filen_backup.js sync <sdk dir> <local root> <cloud root> <state dir>
+// usage: node filen_backup.js sync <local root> <cloud root> <state dir>
 //          env: FILEN_EMAIL, FILEN_PASSWORD
 //        node filen_backup.js accept <local root> <state dir> <path prefix | --all>
 //          Marks the current local state of matching files as seen, so their
@@ -98,8 +98,9 @@ const readManifest = (file) =>
   fs.existsSync(file) ? new Map(Object.entries(JSON.parse(fs.readFileSync(file, "utf8")))) : new Map();
 const writeManifest = (file, manifest) => writeAtomic(file, JSON.stringify(Object.fromEntries(manifest)));
 
-async function sync(sdkDir, localRoot, cloudRoot, stateDir) {
-  const { FilenSDK } = require(path.join(sdkDir, "@filen/sdk"));
+async function sync(localRoot, cloudRoot, stateDir) {
+  // Lazy: the pure functions below are tested without the SDK installed.
+  const { FilenSDK } = require("@filen/sdk");
   const manifestPath = path.join(stateDir, "manifest.json");
   const { files: local, symlinks } = walk(localRoot);
   const manifest = readManifest(manifestPath);

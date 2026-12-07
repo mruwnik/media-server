@@ -60,7 +60,7 @@ case "$state" in
         ;;
 esac
 
-REPORT=/var/lib/filen/report.tsv
+REPORT=/var/lib/filen-backup/report.tsv
 STATE=/var/lib/health-check
 PREV=$STATE/filen-report.prev.tsv
 REMINDED=$STATE/filen-report.reminded

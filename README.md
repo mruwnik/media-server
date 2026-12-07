@@ -118,7 +118,7 @@ To use a different primary username, edit `modules/common/users.nix` and change 
 
 `filen-sync` uploads only files the cloud has never had. It never overwrites,
 deletes or downloads anything. When a file changes or disappears on either
-side, it lists the file in `/var/lib/filen/report.tsv` (`kind<TAB>path`, paths
+side, it lists the file in `/var/lib/filen-backup/report.tsv` (`kind<TAB>path`, paths
 relative to `/media/data/backups`). The hourly health check alerts once per
 new entry and then sends a daily reminder while any entries remain.
 
