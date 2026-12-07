@@ -41,6 +41,19 @@ in
       }
       limit_req_zone $login_limit_key zone=login:1m rate=5r/m;
       limit_req_status 429;
+
+      # Basic-auth guessing on media.ahiru.pl. nginx can't limit only failed
+      # logins, so this caps all requests per outside IP; the burst covers
+      # album-art and cover-thumbnail grids. LAN gets an empty key (unlimited).
+      geo $auth_limit_lan {
+        default        0;
+        192.168.0.0/24 1;
+      }
+      map $auth_limit_lan $auth_limit_key {
+        1       "";
+        default $binary_remote_addr;
+      }
+      limit_req_zone $auth_limit_key zone=auth:1m rate=5r/s;
     '';
 
     # Catch-all default server: reject requests that don't match a known vhost
@@ -116,6 +129,9 @@ in
       enableACME = true;
       forceSSL = true;
       root = "/var/www/media";
+      extraConfig = ''
+        limit_req zone=auth burst=200 nodelay;
+      '';
 
       # Static files
       locations."/" = {
