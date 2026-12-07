@@ -49,6 +49,13 @@
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
     };
+    # Post-quantum hybrid host key alongside the classic ones; clients that
+    # don't know the type just use ed25519.
+    hostKeys = [
+      { type = "mldsa44-ed25519"; path = "/etc/ssh/ssh_host_mldsa44_ed25519_key"; }
+      { type = "ed25519"; path = "/etc/ssh/ssh_host_ed25519_key"; }
+      { type = "rsa"; bits = 4096; path = "/etc/ssh/ssh_host_rsa_key"; }
+    ];
   };
 
   system.stateVersion = "24.11";
