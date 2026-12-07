@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, pkgs, ... }:
 
 let
   primaryUser = config.ahiru.primaryUser.name;
@@ -31,8 +31,9 @@ in
   };
 
   # Keys allowed to sign what gets deployed (nixos-update-check, mcp-update).
+  # A separate passphrase key kept out of ssh-agent, so agents can't sign deploys.
   environment.etc."git/allowed_signers".text = ''
-    github@ahiru.pl ${lib.concatStringsSep " " (lib.take 2 (lib.splitString " " (lib.head config.ahiru.primaryUser.authorizedKeys)))}
+    github@ahiru.pl ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBREefqiIvdKTXBxapCEo2wlyCvGoGfrDU5C325Gzj9Y deploy-sign@ahiru
   '';
 
   systemd.services.nixos-update-check = {
