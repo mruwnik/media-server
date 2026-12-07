@@ -2,12 +2,15 @@
 
 let
   primaryUser = config.ahiru.primaryUser.name;
+  filenCli = "@filen/cli@0.0.39";
 in
 {
   # ============================================================
   # Backup - Filen CLI (native end-to-end encrypted cloud sync)
   # ============================================================
-  # Two-way sync for /media/data/backups ↔ /backups on Filen
+  # One-way upload of /media/data/backups to /backups on Filen. localBackup
+  # never deletes cloud files, so wiping the local copy (it is NFS-writable
+  # from the LAN) can't wipe the cloud one.
   # Credentials stored in /etc/filen-secrets (copy secrets/filen.yaml to Pi)
 
   environment.systemPackages = [ pkgs.nodejs_22 ];
@@ -34,13 +37,13 @@ in
       if [ -f "$SECRETS" ]; then
         FILEN_USER=$(${pkgs.yq}/bin/yq -r '.filen_user' "$SECRETS")
 
-        # Create sync pairs config - only backups, two-way sync to /backups
+        # Create sync pairs config - only backups, uploaded to /backups
         cat > "$FILEN_DIR/syncPairs.json" << EOF
 [
   {
     "local": "/media/data/backups",
     "remote": "/backups",
-    "syncMode": "twoWay",
+    "syncMode": "localBackup",
     "alias": "backups"
   }
 ]
@@ -81,7 +84,7 @@ EOF
         if [ ! -x "$FILEN" ]; then
           echo "Installing Filen CLI..."
           cd /var/lib/filen
-          ${pkgs.nodejs_22}/bin/npm install @filen/cli
+          ${pkgs.nodejs_22}/bin/npm install --save-exact ${filenCli}
         fi
 
         # Load credentials as environment variables (Filen CLI auth method)
@@ -98,7 +101,6 @@ EOF
 
         echo "Filen sync complete."
       '';
-      SuccessExitStatus = "0 1";
       StandardOutput = "journal";
       StandardError = "journal";
     };
@@ -138,7 +140,7 @@ EOF
 
         echo "Installing Filen CLI..."
         cd /var/lib/filen
-        ${pkgs.nodejs_22}/bin/npm install @filen/cli
+        ${pkgs.nodejs_22}/bin/npm install --save-exact ${filenCli}
 
         FILEN="/var/lib/filen/node_modules/.bin/filen"
 
