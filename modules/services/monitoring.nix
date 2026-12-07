@@ -130,7 +130,8 @@ in
   # vcgencmd comes from libraspberrypi; if that package name differs in the
   # pinned nixpkgs the throttle line is simply skipped (command -v guard).
 
-  environment.systemPackages = [ pkgs.libraspberrypi pkgs.smartmontools ];
+  # Hand runs of tests/diagnostics.sh need dig too (wan.sh).
+  environment.systemPackages = [ pkgs.libraspberrypi pkgs.smartmontools pkgs.dnsutils ];
 
   systemd.timers.blackbox-recorder = {
     wantedBy = [ "timers.target" ];
