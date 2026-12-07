@@ -1,8 +1,19 @@
 { config, lib, pkgs, ... }:
 
 let
-  blogRepo = "https://github.com/mruwnik/ahiru-blog.git";
+  # ahiru-blog is private: a read-only deploy key (already on GitHub, generated
+  # by hand in /var/lib/ahiru-blog/.ssh), used only for this repo.
+  blogRepo = "git@github-ahiru-blog:mruwnik/ahiru-blog.git";
   blogDir = "/var/www/ahiru";
+  blogSshConfig = pkgs.writeText "blog-ssh-config" ''
+    Host github-ahiru-blog
+      HostName github.com
+      User git
+      IdentityFile /var/lib/ahiru-blog/.ssh/deploy_ed25519
+      IdentitiesOnly yes
+      StrictHostKeyChecking yes
+      UserKnownHostsFile ${pkgs.writeText "github-known-hosts" "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"}
+  '';
 
   # git + hugo build whatever lands on GitHub every 5 min; confine them to
   # the checkout.
@@ -10,6 +21,8 @@ let
     User = "blog";
     Group = "blog";
     CacheDirectory = "blog";
+    StateDirectory = "ahiru-blog";
+    StateDirectoryMode = "0700";
     ReadWritePaths = [ blogDir ];
     CapabilityBoundingSet = "";
     LockPersonality = true;
@@ -33,7 +46,7 @@ let
     SystemCallFilter = [ "@system-service" "~@privileged" ];
   };
   blogEnvironment = {
-    HOME = "/var/cache/blog";
+    HOME = "/var/lib/ahiru-blog";
     HUGO_CACHEDIR = "/var/cache/blog/hugo";
   };
 
@@ -57,7 +70,7 @@ in
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
 
-    path = [ pkgs.git pkgs.hugo ];
+    path = [ pkgs.git pkgs.hugo pkgs.openssh ];
     environment = blogEnvironment;
 
     serviceConfig = {
@@ -101,7 +114,7 @@ in
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
 
-    path = [ pkgs.git pkgs.hugo ];
+    path = [ pkgs.git pkgs.hugo pkgs.openssh ];
     environment = blogEnvironment;
 
     serviceConfig = {
@@ -116,6 +129,7 @@ in
 
       if [ -d "$BLOG_DIR/.git" ]; then
         cd "$BLOG_DIR"
+        git config --unset core.sshCommand || true
         git remote set-url origin ${blogRepo}
         git fetch origin
 
@@ -149,6 +163,7 @@ in
     isSystemUser = true;
     group = "blog";
     description = "ahiru.pl blog builder";
+    home = "/var/lib/ahiru-blog";
   };
   users.groups.blog = {};
 
@@ -157,6 +172,8 @@ in
   system.activationScripts.blogOwnership = lib.stringAfter [ "users" ] ''
     mkdir -p ${blogDir}
     [ "$(stat -c %U ${blogDir})" = blog ] || chown -R -h blog:blog ${blogDir}
+    # The deploy key was created root-owned by hand.
+    [ ! -d /var/lib/ahiru-blog ] || chown -R -h blog:blog /var/lib/ahiru-blog
   '';
 
   # Theme patches for Hugo compatibility (deprecated analytics removed, custom layouts)
@@ -203,6 +220,8 @@ in
 
   # Ensure directories exist
   systemd.tmpfiles.rules = [
+    "d /var/lib/ahiru-blog/.ssh 0700 blog blog -"
+    "L+ /var/lib/ahiru-blog/.ssh/config - - - - ${blogSshConfig}"
     "d /var/www 0755 nginx nginx -"
     "d /var/www/media 0755 nginx nginx -"
   ];
