@@ -6,7 +6,6 @@ when there are new objects, a <stamp>.bundle holding just those, so the backup
 only ever gains files. Restore: clone the first bundle, fetch the rest in order.
 """
 import argparse
-import base64
 import os
 import subprocess
 import sys
@@ -16,9 +15,9 @@ from pathlib import Path
 REFSPECS = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"]
 
 
-def git(*args, stdin=None):
+def git(*args, stdin=None, env=None):
     return subprocess.run(
-        ["git", *map(str, args)], input=stdin, capture_output=True, text=True, check=True
+        ["git", *map(str, args)], input=stdin, env=env, capture_output=True, text=True, check=True
     ).stdout
 
 
@@ -59,21 +58,17 @@ def snapshot(mirror, out, stage, stamp):
     publish(Path(f"{staged}.refs"), out / f"{stamp}.refs")
 
 
-def mirror_one(url, mirror, out, stage, stamp):
+def mirror_one(url, mirror, out, stage, stamp, env=None):
     ensure_mirror(mirror, url)
-    git("-C", mirror, "fetch", "-q", "--no-prune", "origin")
+    # A repo can move between public and private; follow the configured URL.
+    git("-C", mirror, "config", "remote.origin.url", url)
+    git("-C", mirror, "fetch", "-q", "--no-prune", "origin", env=env)
     snapshot(mirror, out, stage, stamp)
 
 
-def use_token(path):
-    if not path.is_file():
-        return
-    basic = base64.b64encode(f"x-access-token:{path.read_text().strip()}".encode()).decode()
-    # Via the environment, so the token never lands in a mirror's config or argv.
-    os.environ |= {
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
+def ssh_env(key, known_hosts):
+    return os.environ | {
+        "GIT_SSH_COMMAND": f"ssh -i {key} -o IdentitiesOnly=yes -o UserKnownHostsFile={known_hosts} -o StrictHostKeyChecking=yes -o BatchMode=yes",
     }
 
 
@@ -82,21 +77,23 @@ def main():
     p.add_argument("--user", required=True)
     p.add_argument("--mirrors", type=Path, required=True)
     p.add_argument("--bundles", type=Path, required=True)
-    p.add_argument("--token-file", type=Path, required=True)
-    p.add_argument("repos", nargs="+")
+    p.add_argument("--keys", type=Path, required=True, help="holds <repo>_ed25519 deploy keys")
+    p.add_argument("--known-hosts", type=Path, required=True)
+    p.add_argument("--private", action="append", default=[], help="repo fetched over ssh with its deploy key")
+    p.add_argument("repos", nargs="*")
     args = p.parse_args()
 
-    use_token(args.token_file)
     stage = args.mirrors / ".staging"
     stage.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+    sources = [(n, f"https://github.com/{args.user}/{n}.git", None) for n in args.repos] + [
+        (n, f"git@github.com:{args.user}/{n}.git", ssh_env(args.keys / f"{n}_ed25519", args.known_hosts))
+        for n in args.private
+    ]
     failed = []
-    for name in args.repos:
+    for name, url, env in sources:
         try:
-            mirror_one(
-                f"https://github.com/{args.user}/{name}.git",
-                args.mirrors / f"{name}.git", args.bundles / name, stage, stamp,
-            )
+            mirror_one(url, args.mirrors / f"{name}.git", args.bundles / name, stage, stamp, env)
         except subprocess.CalledProcessError as e:
             failed.append(name)
             print(f"{name}: {e.stderr.strip()}", file=sys.stderr)
