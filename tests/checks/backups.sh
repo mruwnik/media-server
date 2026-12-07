@@ -61,17 +61,32 @@ case "$state" in
 esac
 
 REPORT=/var/lib/filen/report.tsv
+STATE=/var/lib/health-check
+PREV=$STATE/filen-report.prev.tsv
+REMINDED=$STATE/filen-report.reminded
 if [ ! -r "$REPORT" ]; then
     skip "backup differences" "no readable $REPORT yet"
 else
-    # One alert line per kind of difference, with a few example paths.
-    kinds=$(cut -f1 "$REPORT" | sort -u)
-    for kind in $kinds; do
-        n=$(grep -c "^$kind	" "$REPORT")
-        eg=$(grep "^$kind	" "$REPORT" | head -3 | cut -f2 | paste -sd, -)
-        fail "backup: $n file(s) $kind (not propagated)" "$eg"
+    # Alert once per new difference (vs the last check), plus a daily
+    # reminder while any remain; `filen-backup accept` clears local ones.
+    new=$(sort "$REPORT" | comm -23 - <(sort "$PREV" 2>/dev/null || true))
+    total=$(grep -c . "$REPORT" || true)
+    for kind in $(printf '%s\n' "$new" | cut -f1 | sort -u); do
+        n=$(printf '%s\n' "$new" | grep -c "^$kind	")
+        eg=$(printf '%s\n' "$new" | grep "^$kind	" | head -3 | cut -f2 | paste -sd, -)
+        fail "backup: $n new file(s) $kind (not propagated; filen-backup report / accept)" "$eg"
     done
-    [ -z "$kinds" ] && pass "backup: local and cloud agree with the upload manifest"
+    [ -n "$new" ] && [ -w "$STATE" ] && touch "$REMINDED"
+    if [ -z "$new" ] && [ "$total" -gt 0 ] && [ -n "$(find "$REMINDED" -mmin -1440 2>/dev/null)" ]; then
+        pass "backup: $total known difference(s), reminded within the day"
+    elif [ -z "$new" ] && [ "$total" -gt 0 ]; then
+        fail "backup: $total unaccepted difference(s) still pending" "filen-backup report"
+        [ -w "$STATE" ] && touch "$REMINDED"
+    elif [ "$total" -eq 0 ]; then
+        pass "backup: local and cloud agree with the upload manifest"
+    fi
+    # Only the monitor (root) advances the baseline; a manual run just shows.
+    [ -w "$STATE" ] && cp "$REPORT" "$PREV"
 fi
 
 finish

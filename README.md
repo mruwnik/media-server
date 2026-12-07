@@ -114,6 +114,25 @@ sudo nixos-rebuild switch --flake .#ahiru
 
 To use a different primary username, edit `modules/common/users.nix` and change the `primaryUser` block before building the base image.
 
+## Filen backup differences
+
+`filen-sync` uploads only files the cloud has never had. It never overwrites,
+deletes or downloads anything. When a file changes or disappears on either
+side, it lists the file in `/var/lib/filen/report.tsv` (`kind<TAB>path`, paths
+relative to `/media/data/backups`). The hourly health check alerts once per
+new entry and then sends a daily reminder while any entries remain.
+
+```bash
+filen-backup report                    # what differs, and how
+filen-backup accept /dan/repos         # accept local changes/deletions under a path
+filen-backup accept --all              # accept every local change
+```
+
+Accepting records the current local state as seen; it uploads nothing, so the
+cloud keeps the original version. Accepts are logged to the journal
+(`journalctl -t filen-backup-accept`). Cloud-side entries (`changed-in-cloud`,
+`missing-in-cloud`, `only-in-cloud`) can't be accepted: fix them in Filen.
+
 ## Major NixOS Version Upgrades
 
 nixpkgs follows `nixos-raspberrypi`'s lock, whose vendor kernel is in
@@ -225,8 +244,7 @@ This generates `/etc/msmtprc` from mail secrets.
 ### 4. Verify
 
 ```bash
-# Check the Filen backup (upload-only; differences it refuses to propagate
-# are in /var/lib/filen/report.tsv and alert via the health check)
+# Check the Filen backup
 ssh dan@ahiru.pl "sudo systemctl status filen-sync"
 
 # Test outbound email

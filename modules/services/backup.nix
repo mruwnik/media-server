@@ -3,6 +3,30 @@
 let
   primaryUser = config.ahiru.primaryUser.name;
   filenSdkVersion = "0.3.12";
+  backupRoot = "/media/data/backups";
+
+  # `filen-backup report` / `filen-backup accept <path> | --all` (see README).
+  filenBackupCli = pkgs.writeShellScriptBin "filen-backup" ''
+    set -euo pipefail
+    case "''${1:-}" in
+      report)
+        cat /var/lib/filen/report.tsv
+        ;;
+      accept)
+        [ $# -eq 2 ] || { echo "usage: filen-backup accept <path under ${backupRoot}> | --all" >&2; exit 2; }
+        as_owner=()
+        [ "$(id -u)" = 0 ] && as_owner=(${pkgs.util-linux}/bin/runuser -u ${primaryUser} --)
+        # The lock keeps a running upload from overwriting the manifest.
+        "''${as_owner[@]}" ${pkgs.util-linux}/bin/flock /var/lib/filen/lock \
+          ${pkgs.nodejs_22}/bin/node ${./filen_backup.js} accept ${backupRoot} /var/lib/filen "''${2#${backupRoot}}" \
+          | tee >(${pkgs.systemd}/bin/systemd-cat -t filen-backup-accept)
+        ;;
+      *)
+        echo "usage: filen-backup report | accept <path under ${backupRoot}> | --all" >&2
+        exit 2
+        ;;
+    esac
+  '';
 in
 {
   # ============================================================
@@ -13,10 +37,11 @@ in
   # (localBackup and localToCloud re-upload changed files over the cloud
   # copy), and the local tree is writable over NFS. Local or cloud-side
   # changes and deletions only land in /var/lib/filen/report.tsv, which
-  # tests/checks/backups.sh alerts on.
+  # tests/checks/backups.sh alerts on when new; `filen-backup accept` marks
+  # local changes as seen.
   # Credentials stored in /etc/filen-secrets (copy secrets/filen.yaml to Pi)
 
-  environment.systemPackages = [ pkgs.nodejs_22 ];
+  environment.systemPackages = [ pkgs.nodejs_22 filenBackupCli ];
 
   systemd.tmpfiles.rules = [
     "d /media/data/backups 0755 ${primaryUser} users -"
@@ -31,7 +56,7 @@ in
     wants = [ "network-online.target" ];
     unitConfig.RequiresMountsFor = "/media/data";
 
-    path = [ pkgs.nodejs_22 ];
+    path = [ pkgs.nodejs_22 pkgs.util-linux ];
 
     serviceConfig = {
       Type = "oneshot";
@@ -55,7 +80,8 @@ in
         FILEN_PASSWORD=$(${pkgs.yq}/bin/yq -r '.filen_password' /etc/filen-secrets)
         export FILEN_EMAIL FILEN_PASSWORD
 
-        node ${./filen_backup.js} /var/lib/filen/node_modules /media/data/backups /backups /var/lib/filen
+        flock /var/lib/filen/lock \
+          node ${./filen_backup.js} sync /var/lib/filen/node_modules ${backupRoot} /backups /var/lib/filen
       '';
     };
   };
