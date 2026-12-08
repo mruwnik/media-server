@@ -138,6 +138,13 @@ in
           limit_req zone=oauth burst=10 nodelay;
         '';
       };
+      locations."/revoke" = {
+        proxyPass = "http://127.0.0.1:3001/revoke";
+        extraConfig = ''
+          proxy_intercept_errors off;
+          limit_req zone=oauth burst=10 nodelay;
+        '';
+      };
       locations."/register" = {
         proxyPass = "http://127.0.0.1:3001/register";
         extraConfig = ''
