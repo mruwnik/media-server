@@ -139,11 +139,14 @@
     wantedBy = [ "multi-user.target" ];
     unitConfig.RequiresMountsFor = "/media/data";
 
+    # Flood's own login behind nginx's basic auth. --rtsocket is ignored with
+    # --auth default: the rtorrent socket is set per user in the first-run
+    # wizard and kept in /var/lib/flood.
     serviceConfig = {
       Type = "simple";
       User = "torrents";
       Group = "torrents";
-      ExecStart = "${pkgs.flood}/bin/flood --host 127.0.0.1 --port 3000 --baseuri /torrents --rundir /var/lib/flood --auth none --rtsocket /run/rtorrent/rpc.sock";
+      ExecStart = "${pkgs.flood}/bin/flood --host 127.0.0.1 --port 3000 --baseuri /torrents --rundir /var/lib/flood --auth default";
       Restart = "on-failure";
       StateDirectory = "flood";
 
