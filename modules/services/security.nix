@@ -139,8 +139,9 @@ in
   # >15 min of CPU instead of ~5s with Go's regexp.
   systemd.services.crowdsec.environment = {
     CROWDSEC_FEATURE_RE2_DISABLE_GROK_SUPPORT = "true";
-    # Live heap is ~35 MiB; Go's default GOGC=100 lets it double before
-    # collecting, and the daily hub reload briefly holds two copies (~300 MiB peak).
+    # Live heap is 15-35 MiB and GOGC=100 lets it double before collecting.
+    # 12 days of daily hub reloads never reserved more than ~105 MiB of heap,
+    # so the soft limit only bites on something abnormal.
     GOGC = "50";
     GOMEMLIMIT = "150MiB";
   };
