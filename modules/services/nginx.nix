@@ -14,6 +14,7 @@ in
   security.acme = {
     acceptTerms = true;
     defaults.email = primaryEmail;
+    defaults.keyType = "ec384";
   };
 
   # Ports 80/443 defined in networking.nix
