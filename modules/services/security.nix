@@ -88,6 +88,13 @@ in
   # chown/chmod, Flood's df every 10s), so it is excluded for rtorrent's uid;
   # its start-up `sh -c` calls are filtered by argv in tests/checks/security.sh.
   security.auditd.enable = true;
+  # ~13 MB a day. Unrotated it was one 400 MB file that the hourly check's
+  # ausearch read end to end.
+  security.auditd.settings = {
+    max_log_file = 50;
+    max_log_file_action = "rotate";
+    num_logs = 6;
+  };
   security.audit = {
     enable = true;
     rules = [
