@@ -92,12 +92,14 @@ in
 
       # As the owner, so root doesn't leave a root-owned .git/config behind.
       runuser -u ${primaryUser} -- git remote set-url origin https://github.com/mruwnik/media-server.git
-      git fetch origin
+      git fetch --no-tags origin
 
       # Get current and remote commits
       LOCAL=$(git rev-parse HEAD)
 
-      REMOTE_BRANCH="origin/master"
+      # The full ref: a pushed tag named origin/master would shadow the short
+      # name and pin REMOTE to an old commit with no error.
+      REMOTE_BRANCH="refs/remotes/origin/master"
       REMOTE=$(git rev-parse "$REMOTE_BRANCH")
 
       # Check for config repo updates
