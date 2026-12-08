@@ -87,6 +87,9 @@ in
       extraConfig = ''
         error_page 404 /404.html;
         disable_symlinks on from=$document_root;
+        # Server-level, so it only holds while no location has an add_header of
+        # its own. No includeSubDomains: www.ahiru.pl is a separate box without TLS.
+        add_header Strict-Transport-Security "max-age=31536000" always;
       '';
 
       # Local MCP server - /mcp (manages its own auth)
@@ -142,6 +145,8 @@ in
       root = "/var/www/media";
       extraConfig = ''
         limit_req zone=auth burst=200 nodelay;
+        # See ahiru.pl.
+        add_header Strict-Transport-Security "max-age=31536000" always;
       '';
 
       # Static files
