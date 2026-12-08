@@ -29,6 +29,98 @@ let
   };
   # Allowed keys come from the running system (updates.nix), never the repo.
   verifyCommit = "git -c gpg.ssh.allowedSignersFile=/etc/git/allowed_signers -c gpg.ssh.program=${pkgs.openssh}/bin/ssh-keygen verify-commit";
+
+  base = "/var/lib/mcp";
+  repo = "${base}/repo";
+  state = "${base}/state";
+  # The venv is built on this interpreter, so it is in the system closure
+  # (never garbage-collected under the venv) and follows nixpkgs updates.
+  python = "${pkgs.python312}/bin/python3.12";
+
+  migrate = pkgs.writeShellScript "mcp-migrate" (builtins.readFile ./mcp-migrate.sh);
+
+  # Brings ${repo} to the signed tip of origin/master and its venv to
+  # uv.lock. Runs as mcp-deploy; the server only ever reads the result.
+  # Exits non-zero when anything was refused or failed, after doing what it
+  # still could.
+  deploy = pkgs.writeShellScript "mcp-deploy" ''
+    set -euo pipefail
+    export PATH=${lib.makeBinPath [ pkgs.git pkgs.uv pkgs.util-linux pkgs.coreutils ]}
+    export HOME=${base}/.cache UV_CACHE_DIR=${base}/.cache/uv
+    export UV_PYTHON_DOWNLOADS=never UV_NO_PROGRESS=1
+    # mcp-setup and the mcp-update timer can overlap.
+    exec 9>${base}/.cache/deploy.lock
+    flock 9
+    cd ${repo}
+    rc=0
+
+    # init + fetch, not clone: HEAD only ever names a commit that passed the
+    # signature check below.
+    if [ ! -d .git ]; then
+      git init -q
+      git remote add origin https://github.com/mruwnik/raspberry-mcp.git
+    fi
+    git fetch --no-tags origin || rc=1
+    remote=$(git rev-parse -q --verify refs/remotes/origin/master)
+    head=$(git rev-parse -q --verify HEAD || true)
+    if [ "$head" = "$remote" ]; then
+      :
+    elif ! ${verifyCommit} "$remote"; then
+      echo "REFUSED: $remote is not signed by a key in /etc/git/allowed_signers"
+      rc=1
+    elif [ -z "$head" ]; then
+      git checkout --detach "$remote"
+    # No rollback to an older signed commit via a force-push.
+    elif ! git merge-base --is-ancestor HEAD "$remote"; then
+      echo "REFUSED: $remote is not a descendant of $head"
+      rc=1
+    else
+      git reset --hard "$remote"
+    fi
+
+    # Keyed on what the venv was built from, not on "the commit changed": a
+    # sync that failed (PyPI down) is retried on the next run.
+    want="$(git rev-parse --verify HEAD) ${python}"
+    if [ "$(cat .venv/.deployed 2>/dev/null)" != "$want" ]; then
+      # The server cannot write __pycache__, so compile here.
+      uv sync --frozen --compile-bytecode --python ${python}
+      .venv/bin/python -m compileall -q src
+      echo "$want" > .venv/.deployed
+      [ ! -d /run/mcp-update ] || touch /run/mcp-update/restart
+      echo "deployed $want"
+    fi
+    exit $rc
+  '';
+
+  deployUnit = hardening // {
+    Type = "oneshot";
+    User = "mcp-deploy";
+    Group = "mcp-deploy";
+    # "-": mcp-setup's root ExecStartPre is what creates them.
+    ReadWritePaths = [ "-${repo}" "-${base}/.cache" ];
+    # A cold `uv sync` downloads and byte-compiles the whole venv.
+    TimeoutStartSec = "20min";
+  };
+
+  serverEnvironment = {
+    HOME = state;
+    LOCAL_MCP_TOKEN_DB = "${state}/.token_db.json";
+    LEARN_DB = "${state}/.learn.db";
+    ANIME_BASE_PATH = "/media/data/Unsorted";
+  };
+
+  # The server's units: code is read-only (ProtectSystem=strict, and owned by
+  # mcp-deploy anyway); it writes its state directory and the anime tree.
+  serverUnit = hardening // {
+    User = "mcp";
+    Group = "mcp";
+    StateDirectory = "mcp/state";
+    StateDirectoryMode = "0700";
+    WorkingDirectory = state;
+    # Unsorted as a whole: anime_mark renames episodes from any series
+    # directory into stalled/, and the history files are replaced by rename.
+    ReadWritePaths = [ "/media/data/Unsorted" ];
+  };
 in
 {
   # ============================================================
@@ -43,11 +135,10 @@ in
     uv
   ];
 
-  # MCP service user
   users.users.mcp = {
     isSystemUser = true;
     group = "mcp";
-    home = "/var/lib/mcp";
+    home = state;
     description = "Local MCP server user";
     # Not `users`: that is the group of everyone's personal files. Unsorted and
     # the torrent watch dir come from the ACL below.
@@ -55,11 +146,15 @@ in
   };
   users.groups.mcp = {};
 
-  # Ensure directories exist
-  systemd.tmpfiles.rules = [
-    "d /var/lib/mcp 0750 mcp mcp -"
-    "d /var/lib/mcp/repo 0750 mcp mcp -"
-  ];
+  # Owns the checkout and the venv, so a compromised server cannot plant code
+  # that survives a restart.
+  users.users.mcp-deploy = {
+    isSystemUser = true;
+    group = "mcp-deploy";
+    home = "${base}/.cache";
+    description = "Deploys the MCP server's code";
+  };
+  users.groups.mcp-deploy = {};
 
   # Grant mcp user write access to Unsorted for anime downloads
   system.activationScripts.mcpAnimeAccess = lib.stringAfter [ "users" ] ''
@@ -67,52 +162,22 @@ in
     ${pkgs.acl}/bin/setfacl -d -m u:mcp:rwx /media/data/Unsorted 2>/dev/null || true
   '';
 
-  # Clone/update repo on startup
+  # Deploy on startup. mcp.service requires this, so it is stopped whenever
+  # the layout migration or a venv rebuild runs.
   systemd.services.mcp-setup = {
-    description = "Setup Local MCP repository";
+    description = "Deploy the Local MCP server's code";
     wantedBy = [ "multi-user.target" ];
     before = [ "mcp.service" ];
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
 
-    path = [ pkgs.git pkgs.openssh ];
-
-    serviceConfig = {
-      Type = "oneshot";
-      User = "mcp";
-      Group = "mcp";
-      WorkingDirectory = "/var/lib/mcp";
+    serviceConfig = deployUnit // {
       RemainAfterExit = true;
-    } // hardening // {
-      ReadWritePaths = [ "/var/lib/mcp" ];
+      ExecStartPre = "+${migrate} ${base} mcp mcp-deploy mcp.service";
     };
-
-    script = ''
-      set -euo pipefail
-      if [ ! -d /var/lib/mcp/repo/.git ]; then
-        echo "Cloning raspberry-mcp repository..."
-        git clone --no-checkout --no-tags https://github.com/mruwnik/raspberry-mcp.git /var/lib/mcp/repo
-        cd /var/lib/mcp/repo
-        REMOTE=$(git rev-parse refs/remotes/origin/master)
-        if ! ${verifyCommit} "$REMOTE"; then
-          echo "REFUSED: $REMOTE is not signed by a key in /etc/git/allowed_signers"
-          exit 1
-        fi
-        git checkout --detach "$REMOTE"
-      else
-        echo "Updating raspberry-mcp repository..."
-        cd /var/lib/mcp/repo
-        git fetch --no-tags origin
-        REMOTE=$(git rev-parse refs/remotes/origin/master)
-        # Unsigned or not a fast-forward (an old signed commit replayed):
-        # keep running the current checkout; mcp-update alerts.
-        if ${verifyCommit} "$REMOTE" && git merge-base --is-ancestor HEAD "$REMOTE"; then
-          git reset --hard "$REMOTE"
-        else
-          echo "not deploying $REMOTE: unsigned, or not a descendant of $(git rev-parse HEAD)"
-        fi
-      fi
-    '';
+    # GitHub or PyPI being down must not keep an already deployed server from
+    # starting; mcp-update keeps retrying and reports.
+    script = "${deploy} || [ -x ${repo}/.venv/bin/local-mcp ]";
   };
 
   # Timer to check for MCP updates every 5 minutes
@@ -126,44 +191,24 @@ in
 
   systemd.services.mcp-update = {
     description = "Check for MCP server updates";
-    after = [ "network-online.target" "mcp.service" ];
+    # Requires: a setup that failed (no network at boot) is retried from here.
+    requires = [ "mcp-setup.service" ];
+    after = [ "network-online.target" "mcp-setup.service" "mcp.service" ];
     wants = [ "network-online.target" ];
 
-    path = [ pkgs.git pkgs.util-linux ];
-
-    serviceConfig = {
-      Type = "oneshot";
-    };
-
-    script = ''
-      set -euo pipefail
-      REPO_DIR="/var/lib/mcp/repo"
-      if [ -d "$REPO_DIR/.git" ]; then
-        cd "$REPO_DIR"
-        # Run git commands as mcp user (owns the repo)
-        runuser -u mcp -- git fetch --no-tags origin
-        LOCAL=$(runuser -u mcp -- git rev-parse HEAD)
-        REMOTE=$(runuser -u mcp -- git rev-parse refs/remotes/origin/master)
-
-        if [ "$LOCAL" != "$REMOTE" ]; then
-          if ! runuser -u mcp -- ${verifyCommit} "$REMOTE"; then
-            echo "REFUSED: $REMOTE is not signed by a key in /etc/git/allowed_signers"
-            exit 1
-          fi
-          # No rollback to an older signed commit via a force-push.
-          if ! runuser -u mcp -- git merge-base --is-ancestor HEAD "$REMOTE"; then
-            echo "REFUSED: $REMOTE is not a descendant of $LOCAL"
-            exit 1
-          fi
-          echo "Updates found, updating..."
-          runuser -u mcp -- git reset --hard "$REMOTE"
+    serviceConfig = deployUnit // {
+      RuntimeDirectory = "mcp-update";
+      ExecStart = deploy;
+      # Root: mcp-deploy cannot manage units. Also starts a server that the
+      # failed setup above left down.
+      ExecStartPost = "+${pkgs.writeShellScript "mcp-restart" ''
+        if [ -e /run/mcp-update/restart ]; then
           echo "Restarting MCP service..."
-          systemctl restart mcp.service
-        else
-          echo "No updates"
+          exec ${pkgs.systemd}/bin/systemctl restart mcp.service
         fi
-      fi
-    '';
+        exec ${pkgs.systemd}/bin/systemctl start mcp.service
+      ''}";
+    };
   };
 
   # Timer to check for new anime every 4 hours
@@ -180,22 +225,12 @@ in
     after = [ "network-online.target" "mcp-setup.service" ];
     wants = [ "network-online.target" ];
 
-    path = [ pkgs.python312 pkgs.uv pkgs.git ];
-
-    environment = {
-      HOME = "/var/lib/mcp";
-      ANIME_BASE_PATH = "/media/data/Unsorted";
-    };
+    environment = serverEnvironment;
 
     unitConfig.RequiresMountsFor = "/media/data";
-    serviceConfig = {
+    serviceConfig = serverUnit // {
       Type = "oneshot";
-      User = "mcp";
-      Group = "mcp";
-      WorkingDirectory = "/var/lib/mcp/repo";
-      ExecStart = "${pkgs.uv}/bin/uv run anime-check";
-    } // hardening // {
-      ReadWritePaths = [ "/var/lib/mcp" "/media/data/Unsorted" ];
+      ExecStart = "${repo}/.venv/bin/anime-check";
     };
   };
 
@@ -209,33 +244,24 @@ in
     # A running process keeps the groups it started with.
     restartTriggers = [ (toString config.users.users.mcp.extraGroups) ];
 
-    path = [ pkgs.python312 pkgs.uv pkgs.git ];
-
-    environment = {
-      HOME = "/var/lib/mcp";
+    environment = serverEnvironment // {
       LOCAL_MCP_PORT = "3001";
       LOCAL_MCP_BASE_URL = "https://ahiru.pl";
       LOCAL_MCP_HTPASSWD = "/etc/shared-htpasswd";
       MPD_HOST = "localhost";
       MPD_PORT = "6600";
-      ANIME_BASE_PATH = "/media/data/Unsorted";
     };
 
-    serviceConfig = {
+    serviceConfig = serverUnit // {
       Type = "simple";
-      User = "mcp";
-      Group = "mcp";
-      WorkingDirectory = "/var/lib/mcp/repo";
-      ExecStart = "${pkgs.uv}/bin/uv run local-mcp";
+      # The venv's own entry point, not `uv run`: that syncs the venv first,
+      # which needs it writable.
+      ExecStart = "${repo}/.venv/bin/local-mcp";
       Restart = "always";
       RestartSec = "10";
       # uvicorn waits for streaming MCP connections to drain, which never
       # happens on its own; cut the stop short instead of the 90s default.
       TimeoutStopSec = "15";
-    } // hardening // {
-      # /var/lib/mcp: repo checkout + uv venv/cache (HOME). Unsorted: anime
-      # downloads + rtorrent .watch drops. htpasswd + MPD are read/socket only.
-      ReadWritePaths = [ "/var/lib/mcp" "/media/data/Unsorted" ];
     };
   };
 }

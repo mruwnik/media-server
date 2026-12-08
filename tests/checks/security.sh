@@ -69,4 +69,16 @@ else
     else fail "stale crowdsec parser/scenario links" "$stale"; fi
 fi
 
+# The MCP server faces the internet; code it could rewrite would outlive a
+# restart and the signed-deploy check (mcp.nix).
+if ! sudo -n true 2>/dev/null; then
+    skip "mcp code ownership" "needs passwordless sudo"
+else
+    own=$(sudo -n find /var/lib/mcp -maxdepth 0 ! -user root; \
+          sudo -n find /var/lib/mcp/repo \( -user mcp -o -perm -o+w ! -type l \) -print -quit)
+    writable=$(sudo -n -u mcp sh -c 'for p in /var/lib/mcp /var/lib/mcp/repo /var/lib/mcp/repo/src /var/lib/mcp/repo/.venv /var/lib/mcp/repo/.git; do test -w "$p" && echo "$p"; done' | paste -sd ' ' -)
+    if [ -z "$own$writable" ]; then pass "mcp cannot write its own code"
+    else fail "mcp can write its own code" "$own $writable"; fi
+fi
+
 finish
