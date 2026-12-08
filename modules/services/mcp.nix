@@ -49,7 +49,9 @@ in
     group = "mcp";
     home = "/var/lib/mcp";
     description = "Local MCP server user";
-    extraGroups = [ "htpasswd-readers" "users" ];  # htpasswd + write to torrent watch dir
+    # Not `users`: that is the group of everyone's personal files. Unsorted and
+    # the torrent watch dir come from the ACL below.
+    extraGroups = [ "htpasswd-readers" ];
   };
   users.groups.mcp = {};
 
@@ -204,6 +206,8 @@ in
     after = [ "network.target" "mcp-setup.service" "mpd.service" ];
     requires = [ "mcp-setup.service" ];
     unitConfig.RequiresMountsFor = "/media/data";
+    # A running process keeps the groups it started with.
+    restartTriggers = [ (toString config.users.users.mcp.extraGroups) ];
 
     path = [ pkgs.python312 pkgs.uv pkgs.git ];
 

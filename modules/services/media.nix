@@ -1,8 +1,24 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   primaryUser = config.ahiru.primaryUser.name;
   bookLibrary = "/media/data/Books";
+
+  # calibre-web edits metadata, regenerates covers and takes uploads. What it
+  # creates inherits the default ACL; the stamp pass covers books moved in.
+  calibreAcl = pkgs.writeShellScript "calibre-library-acl" ''
+    set -euo pipefail
+    export PATH=${lib.makeBinPath [ pkgs.acl pkgs.findutils pkgs.coreutils pkgs.util-linux ]}
+    mountpoint -q /media/data && [ -d ${bookLibrary} ] || exit 0
+    mkdir -p /var/lib/calibre-web
+    stamp=/var/lib/calibre-web/.acl-stamp
+    newer=()
+    [ -e "$stamp" ] && newer=(-cnewer "$stamp")
+    find ${bookLibrary} \( -type d -o -type f \) "''${newer[@]}" -exec setfacl -m u:calibre:rwX {} +
+    find ${bookLibrary} -type d "''${newer[@]}" -exec setfacl -d -m u:calibre:rwX {} +
+    # After, not before: setfacl itself bumps ctime.
+    touch "$stamp"
+  '';
 in
 {
   # MPD HTTP stream: LAN only, it has no auth.
@@ -40,6 +56,7 @@ in
     serviceConfig = {
       # ExecStartPre overruns the 90s default when a switch loads the Pi.
       TimeoutStartSec = "5min";
+      ExecStartPre = [ "+${calibreAcl}" ];
       CapabilityBoundingSet = "";
       LockPersonality = true;
       NoNewPrivileges = true;
@@ -64,19 +81,17 @@ in
     };
   };
 
-  # Calibre user - system user to access Books directory.
-  # Member of `users` (the library's owning group) so calibre-web can WRITE the
-  # library: edit metadata, regenerate covers, and accept uploads. Group write
-  # comes from a g:users:rwx ACL whose mask is kept rwx by the 0775 tmpfiles
-  # rule in storage.nix.
+  # Not in `users`, the group of everyone's personal files: the library is
+  # granted by ACL, whose mask the 0775 tmpfiles rule in storage.nix keeps rwx.
   users.users.calibre = {
     isSystemUser = true;
     group = "calibre";
-    extraGroups = [ "users" ];
     home = bookLibrary;
     description = "Calibre-web service user";
   };
   users.groups.calibre = {};
+
+  system.activationScripts.calibreLibraryAcl = lib.stringAfter [ "users" ] "${calibreAcl}";
 
   # ============================================================
   # MPD - Music Player Daemon

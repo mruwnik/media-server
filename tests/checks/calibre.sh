@@ -44,7 +44,7 @@ if sudo -n true 2>/dev/null; then
     if sudo -n -u calibre sh -c "test -w '$BOOKS_DB' && test -w /media/data/Books" 2>/dev/null; then
         pass "calibre can write the library (db + dir)"
     else
-        fail "calibre cannot write the library" "check group membership + ACL mask (setfacl)"
+        fail "calibre cannot write the library" "check the u:calibre ACL + its mask (getfacl)"
     fi
 else
     skip "calibre write access" "needs passwordless sudo"
