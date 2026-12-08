@@ -7,6 +7,19 @@ let
   # forgotten nixpkgs-sec bump must not downgrade anything.
   secPkgs = inputs.nixpkgs-sec.legacyPackages.${pkgs.stdenv.hostPlatform.system};
   channelAhead = inputs.nixpkgs-sec.lastModified > inputs.nixpkgs.lastModified;
+  # For anything that builds on the Pi. Root's nix builds inside the calling
+  # unit, not in nix-daemon, so both get them. 4G of RAM, half of it promised
+  # again as zram: an evaluation takes 0.9G, one compiler on top up to 1.5G,
+  # and the services need the rest. Above every service in the OOM order, so a
+  # runaway build dies before mpd or rtorrent does.
+  buildLimits = {
+    MemoryHigh = "2G";
+    MemoryMax = "2500M";
+    MemorySwapMax = "1G";
+    CPUWeight = 30;
+    OOMScoreAdjust = 500;
+  };
+
   # Exposed but left on the pin, because replacing them would compile here.
   # The heartbeat mails the ones the channel has moved past.
   watched = [ "openssl" "python3" "crowdsec" "radicale" "calibre-web" "curl" "glibc" "systemd" "samba" ];
@@ -51,6 +64,9 @@ in
     github@ahiru.pl ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBREefqiIvdKTXBxapCEo2wlyCvGoGfrDU5C325Gzj9Y deploy-sign@ahiru
   '';
 
+  # Builds started by hand as a non-root user (nixos-rebuild build).
+  systemd.services.nix-daemon.serviceConfig = buildLimits;
+
   systemd.services.nixos-update-check = {
     description = "Auto-update NixOS from git and notify via email";
     after = [ "network-online.target" ];
@@ -58,7 +74,7 @@ in
     wants = [ "network-online.target" "flake-update-check.service" ];
     before = [ "flake-update-check.service" ];
 
-    path = with pkgs; [ git nix coreutils gnugrep msmtp nixos-rebuild util-linux yq ];
+    path = with pkgs; [ git nix coreutils gnugrep msmtp nixos-rebuild util-linux yq analyzeFlakeUpdate ];
 
     serviceConfig = {
       Type = "oneshot";
@@ -70,6 +86,10 @@ in
       # mpd shares the real /tmp and could pre-create this job's files there.
       PrivateTmp = true;
       StateDirectory = "nixos-update-check";
+    } // buildLimits // {
+      # Losing a compiler to the cap fails the build; the script still has to
+      # record that and send the mail.
+      OOMPolicy = "continue";
     };
 
     # A switch that changes this unit would otherwise restart it halfway
@@ -119,6 +139,8 @@ in
       MemoryHigh = "1500M";
       MemoryMax = "2G";
       MemorySwapMax = "512M";
+      CPUWeight = 30;
+      OOMScoreAdjust = 500;
       IPAddressDeny = [
         "127.0.0.0/8" "::1/128" "169.254.0.0/16" "fe80::/10"
         "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "fc00::/7"

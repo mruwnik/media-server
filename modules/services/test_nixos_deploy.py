@@ -15,6 +15,7 @@ STUBS = {
     "msmtp": '{ cat; echo "--END--"; } >>"$STUB/mail"',
     "runuser": 'shift 3; exec "$@"',
     "yq": "echo owner@example.com",
+    "analyze-flake-update": f'exec python3 {SCRIPT.with_name("analyze_flake_update.py")} "$@"',
 }
 
 
@@ -161,11 +162,22 @@ def rewound(box):
     (box.stub / "mail").unlink()
 
 
-@pytest.mark.parametrize("setup", [unsigned, rewound])
-def test_refuses_without_building(box, setup):
+def needs_a_compiler(box):
+    box.push("second")
+    (box.stub / "plan").write_text(
+        "these 1 derivations will be built:\n  /nix/store/0123456789abcdfghijklmnpqrsvwxyz-gcc-14.3.0.drv\n"
+    )
+
+
+# Only a commit that passed verification is ever evaluated, and then only dry.
+@pytest.mark.parametrize(
+    "setup, evaluations", [(unsigned, 0), (rewound, 0), (needs_a_compiler, 1)]
+)
+def test_refuses_without_building(box, setup, evaluations):
     setup(box)
     old = box.head()
     assert box.run().returncode == 0
-    assert box.calls("nix") == []
+    assert len(box.calls("nix build --dry-run")) == evaluations
+    assert box.calls("nixos-rebuild") == []
     assert box.head() == old
     assert ["REFUSED" in m for m in box.mails()] == [True]

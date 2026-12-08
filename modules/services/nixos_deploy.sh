@@ -40,6 +40,19 @@ deploy() {
     echo "REFUSED: $REMOTE is not a descendant of $LOCAL"
     return 1
   fi
+  # Before anything is built: a cache miss on something big has hung the Pi
+  # for 10h.
+  local plan heavy
+  if ! plan=$(nix build --dry-run "$FLAKE#nixosConfigurations.ahiru.config.system.build.toplevel" 2>&1); then
+    echo "$plan"
+    return 1
+  fi
+  if ! heavy=$(analyze-flake-update heavy <<<"$plan"); then
+    echo "REFUSED: not in the binary caches, and too heavy to compile on the Pi:"
+    echo "$heavy"
+    echo "Wait for the caches, or build it elsewhere and copy the closure over."
+    return 1
+  fi
   nixos-rebuild switch --flake "$FLAKE#ahiru" || return 1
   # As the owner, or the files it creates in the checkout belong to root.
   runuser -u "$OWNER" -- git merge --ff-only "$REMOTE"

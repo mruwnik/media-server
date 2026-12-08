@@ -1,6 +1,6 @@
 import pytest
 
-from analyze_flake_update import apply_hint, classify, lag_lines, parse_plan, subject_for
+from analyze_flake_update import apply_hint, classify, heavy_builds, lag_lines, parse_plan, subject_for
 
 CLOSURE = {
     "linux-rpi-6.6.51",
@@ -102,12 +102,53 @@ def test_apply_hint_bumps_only_changed_inputs_and_pushes(inputs, command):
     assert "git push" in hint
 
 
+KERNEL = "linux_rpi-bcm2711-6.18.59-unstable_20261026"
+
+
+@pytest.mark.parametrize(
+    "derivation, heavy",
+    [
+        (KERNEL, True),
+        ("gcc-14.3.0", True),
+        ("rustc-1.90.0", True),
+        ("spidermonkey-140.1.0", True),
+        # Rebuilding these means everything linked against them follows.
+        ("glibc-2.42-103", True),
+        ("openssl-3.6.6", True),
+        ("bootstrap-stage4-gcc-wrapper-14.3.0", True),
+        # Assembled here on every config change, in seconds.
+        (f"{KERNEL}-modules-shrunk", False),
+        (f"{KERNEL}-modules", False),
+        # The unit tree, not the package.
+        ("systemd", False),
+        ("python3-3.13.18-env", False),
+        ("glibc-locales-2.42-103", False),
+        ("python3.13-requests-2.32.5", False),
+        ("go-md2man-2.0.7", False),
+        ("nginx.conf", False),
+        ("unit-nginx.service", False),
+        ("nixos-system-ahiru-26.05.20261118.3457b69", False),
+        # The local override: compiled here on purpose.
+        ("rtorrent-0.16.25", False),
+    ],
+)
+def test_heavy_builds_by_name(derivation, heavy):
+    assert heavy_builds([derivation]) == [derivation] * heavy
+
+
+@pytest.mark.parametrize("count, refused", [(25, 0), (26, 26)])
+def test_heavy_builds_refuses_a_rebuild_cascade_of_small_packages(count, refused):
+    cascade = [f"lib{i}-1.0" for i in range(count)]
+    assert len(heavy_builds(cascade + ["nginx.conf", "unit-nginx.service"])) == refused
+
+
 @pytest.mark.parametrize(
     "rebuilds, warns",
     [
-        (["linux-rpi-6.6.51-modules-shrunk"], True),
-        (["openssl-3.0.15"], False),
+        ([KERNEL], True),
+        ([f"{KERNEL}-modules-shrunk"], False),
+        (["rtorrent-0.16.25"], False),
     ],
 )
-def test_apply_hint_warns_about_kernel_rebuild(rebuilds, warns):
-    assert ("kernel" in "\n".join(apply_hint(["nixpkgs"], rebuilds)).lower()) is warns
+def test_apply_hint_warns_about_builds_the_deploy_refuses(rebuilds, warns):
+    assert ("refuse" in "\n".join(apply_hint(["nixpkgs"], rebuilds)).lower()) is warns

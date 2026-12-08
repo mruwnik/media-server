@@ -27,6 +27,20 @@ NOISE_PATTERN = re.compile(
 )
 
 
+# Compilers, kernels and the libraries everything links against: building one
+# on the Pi takes hours and has exhausted its memory.
+HEAVY_PACKAGES = re.compile(
+    r"^(linux([_-]rpi[\w-]*)?|gcc|llvm|clang|rustc|cargo|ghc|go|nodejs|python3|"
+    r"perl|glibc|openssl|systemd|binutils|bootstrap-.*|cmake|boost|"
+    r"qt\w+|webkitgtk|spidermonkey|mozjs|gjs|ffmpeg|mesa|icu4c)$"
+)
+# Carry a heavy package's name but are only assembled from its outputs.
+LIGHT_SUFFIX = re.compile(r"-(env|modules|modules-shrunk)$")
+# More packages than any config change builds here: a dependency was replaced
+# and its dependents are being rebuilt.
+MAX_PACKAGE_BUILDS = 25
+
+
 def load(p):
     with open(p) as f:
         return json.load(f)
@@ -123,14 +137,32 @@ def classify(rebuilds, closure):
     return new_versions, hash_only
 
 
+def heavy_builds(built):
+    """The derivations in a build plan that the Pi should not compile."""
+    # Only versioned names are packages; a bare `systemd` is the unit tree.
+    packages = [
+        (pkg, name)
+        for name in built
+        if not NOISE_PATTERN.match(name)
+        for pkg, ver in [split_version(name)]
+        if ver and not LIGHT_SUFFIX.search(ver)
+    ]
+    heavy = [name for pkg, name in packages if HEAVY_PACKAGES.match(pkg)]
+    return heavy or [name for _, name in packages] * (len(packages) > MAX_PACKAGE_BUILDS)
+
+
 def apply_hint(inputs, rebuilds):
     lines = [
         "On your machine (the Pi deploys origin/master daily):",
         f"  nix flake update {' '.join(sorted(inputs))}",
         "  git commit -m 'Bump flake inputs' flake.lock && git push",
     ]
-    if any(r.startswith("linux-rpi") for r in rebuilds):
-        lines.append("Warning: includes a kernel rebuild — ~8h on the Pi (no binary cache).")
+    heavy = heavy_builds(rebuilds)
+    if heavy:
+        lines.append(
+            "Warning: not in the binary caches, and the deploy refuses to compile "
+            f"them on the Pi: {', '.join(heavy[:10])}"
+        )
     return lines
 
 
@@ -222,7 +254,17 @@ def subject_for(changes, new_versions, hash_only, sec_versions, closure_cves, la
     return f"{len(hash_only)} hash-only rebuilds, no version changes"
 
 
+def refuse_heavy():
+    """`nix build --dry-run` output on stdin; exits 1 listing what is too heavy."""
+    built, _ = parse_plan(sys.stdin.read())
+    heavy = heavy_builds(built)
+    print("\n".join(heavy))
+    sys.exit(1 if heavy else 0)
+
+
 def main():
+    if sys.argv[1:] == ["heavy"]:
+        refuse_heavy()
     if len(sys.argv) != 4:
         sys.stderr.write("usage: analyze-flake-update OLD_LOCK NEW_LOCK WORK_DIR\n")
         sys.exit(2)
