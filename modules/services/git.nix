@@ -29,9 +29,7 @@ in
     home = "/media/data/git/repos";
     shell = "${pkgs.git}/bin/git-shell";
     description = "Git repository hosting";
-    openssh.authorizedKeys.keys = [
-      # Dan's SSH key (same as main user)
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN/7ZMH3Q2QQQFD6Ugtv8Lii2WTdYV3GM0aYa5Bu+Bvw me@ahiru.pl"
+    openssh.authorizedKeys.keys = config.ahiru.primaryUser.authorizedKeys ++ [
       ''restrict,command="notes-only" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINKnsH7Hng/5m5pGKmzd48vrLrkw8935gIckVHx6lhZ+ memory@ahiru.pl''
     ];
   };

@@ -8,7 +8,7 @@
 # Host override:  MPD_HOST=other.host ./mpdrate 4
 set -euo pipefail
 
-HOST="${MPD_HOST:-media.ahiru.pl}"
+HOST="${MPD_HOST:-ahiru.pl}"
 
 # Re-quote each argument so it survives the remote shell intact (filenames and
 # --restore queries can contain spaces).
