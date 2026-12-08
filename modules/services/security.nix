@@ -107,9 +107,10 @@ in
       # LAN is already covered by the hub's crowdsecurity/whitelists.
       parsers.s02Enrich = [{
         name = "ahiru/whitelists";
-        description = "The Claude.ai MCP connector";
+        description = "Own static WAN IP (LAN clients hairpinning via the router) and the Claude.ai MCP connector";
         whitelist = {
-          reason = "Claude.ai MCP connector";
+          reason = "own traffic";
+          ip = [ "195.22.98.199" ];
           cidr = [ "160.79.104.0/21" ];
         };
       }];

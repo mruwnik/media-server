@@ -43,7 +43,8 @@ in
       NoNewPrivileges = true;
     };
     script = ''
-      export WAN_IP=$(getent ahosts ahiru.pl | awk 'NR==1 {print $1}')
+      # Static; not resolved from ahiru.pl, which blocky maps to the LAN IP.
+      export WAN_IP=195.22.98.199
       exec ${log-review}/bin/log-review --zero-counters
     '';
   };
