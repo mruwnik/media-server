@@ -4,6 +4,19 @@
   # DHCP - router handles IP reservation
   networking.useDHCP = true;
 
+  # One gateway, no routing: a redirect could only come from a LAN device
+  # trying to put itself in the path. Globbed, because for a host the kernel
+  # ORs `all` with the interface's own value, and `default` only reaches
+  # interfaces created later.
+  boot.kernel.sysctl = {
+    "net.ipv4.conf.*.accept_redirects" = 0;
+    "net.ipv6.conf.*.accept_redirects" = 0;
+    "net.ipv4.conf.*.send_redirects" = 0;
+    # Line disciplines are a recurring kernel bug source; nothing here loads one.
+    "dev.tty.ldisc_autoload" = 0;
+    "kernel.kexec_load_disabled" = 1;
+  };
+
   # Firewall
   networking.firewall = {
     enable = true;
