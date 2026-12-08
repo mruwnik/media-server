@@ -12,6 +12,8 @@ let
   watched = [ "openssl" "python3" "crowdsec" "radicale" "calibre-web" "curl" "glibc" "systemd" "samba" ];
 
   primaryUser = config.ahiru.primaryUser.name;
+  nixosDir = "/home/${primaryUser}/nixos";
+  notifyConfig = "/etc/update-notify-config";
   # Closure-aware analyzer: given the old and new flake.lock and a working
   # directory holding the updated flake, emits an email body to stdout.
   # First line is the subject (without the [ahiru] prefix).
@@ -52,25 +54,16 @@ in
   systemd.services.nixos-update-check = {
     description = "Auto-update NixOS from git and notify via email";
     after = [ "network-online.target" ];
-    wants = [ "network-online.target" ];
+    # The heartbeat follows every run, whether or not the deploy worked.
+    wants = [ "network-online.target" "flake-update-check.service" ];
+    before = [ "flake-update-check.service" ];
 
-    path = with pkgs; [
-      git
-      nix
-      coreutils
-      gnugrep
-      diffutils
-      msmtp
-      nixos-rebuild
-      util-linux
-      gnutar
-      yq
-      analyzeFlakeUpdate
-    ];
+    path = with pkgs; [ git nix coreutils gnugrep msmtp nixos-rebuild util-linux yq ];
 
     serviceConfig = {
       Type = "oneshot";
       User = "root";
+      ExecStart = "${pkgs.bash}/bin/bash ${./nixos_deploy.sh}";
       # Normal runs take minutes. A cache miss that compiles here has hung the
       # Pi for 10h; the switch itself runs in its own unit and survives this.
       TimeoutStartSec = "3h";
@@ -84,52 +77,88 @@ in
     restartIfChanged = false;
 
     environment = {
-      NIXOS_DIR = "/home/${primaryUser}/nixos";
+      NIXOS_DIR = nixosDir;
       OWNER = primaryUser;
       ORIGIN_URL = "https://github.com/mruwnik/media-server.git";
       # Keys and verifier both come from the running system, never from the
       # repo: the fetched tree must not be able to vouch for itself.
       ALLOWED_SIGNERS = "/etc/git/allowed_signers";
       SSH_KEYGEN = "${pkgs.openssh}/bin/ssh-keygen";
-      NOTIFY_CONFIG = "/etc/update-notify-config";
+      NOTIFY_CONFIG = notifyConfig;
+    };
+  };
+
+  # ============================================================
+  # Daily flake-update heartbeat with closure-aware analysis
+  # ============================================================
+  # Always sends one email per run. Subject classifies impact so
+  # quiet days can be filtered by a mail rule if desired.
+  #
+  # It evaluates whatever the upstream flakes published last night, before
+  # anyone has read or signed it. So: no import-from-derivation (evaluation
+  # can't start builds), no route to loopback or the LAN, a memory cap, and a
+  # read-only filesystem apart from the nix store and its own cache.
+  systemd.services.flake-update-check = {
+    description = "Mail what updating the flake inputs would change";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+
+    path = with pkgs; [ git nix coreutils msmtp nixos-rebuild gnutar yq analyzeFlakeUpdate ];
+
+    environment = {
+      NIX_CONFIG = "allow-import-from-derivation = false";
+      # /root is read-only here.
+      XDG_CACHE_HOME = "/var/cache/flake-update-check";
+    };
+
+    serviceConfig = {
+      Type = "oneshot";
+      User = "root";
+      TimeoutStartSec = "1h";
+      # Evaluation peaks around 0.9G.
+      MemoryHigh = "1500M";
+      MemoryMax = "2G";
+      MemorySwapMax = "512M";
+      IPAddressDeny = [
+        "127.0.0.0/8" "::1/128" "169.254.0.0/16" "fe80::/10"
+        "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "fc00::/7"
+      ];
+      # nix resolves names itself rather than through nscd, and the box's own
+      # resolver sits on the addresses denied above.
+      BindReadOnlyPaths = [ "${pkgs.writeText "resolv.conf" "nameserver 9.9.9.9\nnameserver 1.1.1.1\n"}:/etc/resolv.conf" ];
+      ProtectSystem = "strict";
+      ReadWritePaths = [ "/nix" "-/var/log/msmtp.log" ];
+      ProtectHome = "read-only";
+      # Also where the work tree lives; systemd removes it when the run ends.
+      PrivateTmp = true;
+      NoNewPrivileges = true;
+      CacheDirectory = "flake-update-check";
     };
 
     script = ''
       set -euo pipefail
 
-      # Reports its own failures by mail and leaves them for the next run, so
-      # the heartbeat below runs either way.
-      ${pkgs.bash}/bin/bash ${./nixos_deploy.sh}
-
-      NOTIFY_EMAIL=$(yq -r '.notify_email // empty' "$NOTIFY_CONFIG" || true)
+      NOTIFY_EMAIL=$(yq -r '.notify_email // empty' ${notifyConfig} || true)
       if [ -z "$NOTIFY_EMAIL" ]; then
-        echo "No notify_email configured - skipping the heartbeat"
+        echo "No notify_email in ${notifyConfig} - skipping"
         exit 0
       fi
 
-      cd "$NIXOS_DIR"
-      LOG_FILE=$(mktemp)
-
-      # ============================================================
-      # Daily flake-update heartbeat with closure-aware analysis
-      # ============================================================
-      # Always sends one email per run. Subject classifies impact so
-      # quiet days can be filtered by a mail rule if desired.
-
       WORK=$(mktemp -d)
       LOCK_BEFORE=$(mktemp)
-      trap 'rm -rf "$WORK" "$LOG_FILE" "$LOCK_BEFORE"' EXIT
+      LOG_FILE=$(mktemp)
 
       # Materialize the flake into a working dir so we never mutate
       # the live one. git archive captures tracked state; we then
       # overlay the live flake.lock (which may be ahead of HEAD).
-      git archive HEAD | tar -x -C "$WORK"
-      cp flake.lock "$WORK/flake.lock"
+      git -c safe.directory=${nixosDir} -C ${nixosDir} archive HEAD | tar -x -C "$WORK"
+      cp ${nixosDir}/flake.lock "$WORK/flake.lock"
       cp "$WORK/flake.lock" "$LOCK_BEFORE"
 
       echo "Refreshing flake inputs in $WORK..."
       if (cd "$WORK" && nix flake update --refresh) 2>&1 | tee -a "$LOG_FILE"; then
-        BODY=$(analyze-flake-update "$LOCK_BEFORE" "$WORK/flake.lock" "$WORK" 2>&1 || echo "Analyzer failed; see service journal.")
+        # stderr goes to the journal: the first line of stdout is the subject.
+        BODY=$(analyze-flake-update "$LOCK_BEFORE" "$WORK/flake.lock" "$WORK" || echo "Analyzer failed; see service journal.")
         SUBJECT=$(printf '%s\n' "$BODY" | head -n1)
         REST=$(printf '%s\n' "$BODY" | tail -n +2)
         {
