@@ -43,6 +43,11 @@ fail() {
     FAILED=$((FAILED + 1))
 }
 
+# can user -r|-w|-x path — whether that user has the access. A lone `test`,
+# not `sh -c`: service users are under an exec tripwire (checks/security.sh)
+# that lets exactly this command through.
+can() { sudo -n -u "$1" test "$2" "$3" 2>/dev/null; }
+
 # check_cmd "desc" cmd args...   — pass iff the command exits 0
 check_cmd() {
     local desc="$1"; shift
