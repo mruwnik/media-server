@@ -27,6 +27,20 @@ NOISE_PATTERN = re.compile(
 )
 
 
+# Compilers, kernels and the libraries everything links against: building one
+# on the Pi takes hours and has exhausted its memory.
+HEAVY_PACKAGES = re.compile(
+    r"^(linux([_-]rpi[\w-]*)?|gcc|llvm|clang|rustc|cargo|ghc|go|nodejs|python3|"
+    r"perl|glibc|openssl|systemd|binutils|bootstrap-.*|cmake|boost|"
+    r"qt\w+|webkitgtk|spidermonkey|mozjs|gjs|ffmpeg|mesa|icu4c)$"
+)
+# Carry a heavy package's name but are only assembled from its outputs.
+LIGHT_SUFFIX = re.compile(r"-(env|modules|modules-shrunk)$")
+# More packages than any config change builds here: a dependency was replaced
+# and its dependents are being rebuilt.
+MAX_PACKAGE_BUILDS = 25
+
+
 def load(p):
     with open(p) as f:
         return json.load(f)
@@ -78,34 +92,42 @@ def dry_build(work_dir):
     return result.returncode, (result.stderr or "") + (result.stdout or "")
 
 
-def parse_rebuilds(output):
-    rebuilds = []
-    in_section = False
+PLAN_SECTION = re.compile(r"these \d+ (derivations? will be built|paths? will be fetched)")
+
+
+def parse_plan(output):
+    """Split a nix dry-run into (derivations to build, paths to fetch)."""
+    plan = {"built": [], "fetched": []}
+    section = None
     for line in output.splitlines():
-        if re.match(r"these \d+ derivations? will be built:", line):
-            in_section = True
-            continue
-        if in_section:
-            stripped = line.strip()
-            if stripped.startswith("/nix/store/"):
-                rebuilds.append(store_name(stripped))
-            else:
-                in_section = False
-    return rebuilds
+        header = PLAN_SECTION.match(line)
+        if header:
+            section = "built" if "built" in header.group(1) else "fetched"
+        elif section and line.strip().startswith("/nix/store/"):
+            plan[section].append(store_name(line.strip()))
+        else:
+            section = None
+    return plan["built"], plan["fetched"]
 
 
 def classify(rebuilds, closure):
-    """Split dry-build derivations into (new_versions, hash_only)."""
+    """Split what a dry-build would build or fetch into (new_versions, hash_only)."""
     closure_versions = {}
     for n in closure:
         pkg, ver = split_version(n)
         closure_versions.setdefault(pkg, set()).add(base_version(ver))
     new_versions = []
     hash_only = []
-    for r in rebuilds:
+    seen = set()
+    # Shortest first, so the plain output names the version, not -bin or -dev.
+    for r in sorted(rebuilds, key=len):
         if NOISE_PATTERN.match(r):
             continue
         pkg, ver = split_version(r)
+        # Fetched paths list every output (-bin, -dev, -man) of one package.
+        if ver and (pkg, base_version(ver)) in seen:
+            continue
+        seen.add((pkg, base_version(ver)))
         # Build intermediates (e.g. linux-rpi-X-modules-shrunk) never land in
         # the closure under their own name, so compare versions, not names.
         if base_version(ver) in closure_versions.get(pkg, ()):
@@ -115,14 +137,32 @@ def classify(rebuilds, closure):
     return new_versions, hash_only
 
 
+def heavy_builds(built):
+    """The derivations in a build plan that the Pi should not compile."""
+    # Only versioned names are packages; a bare `systemd` is the unit tree.
+    packages = [
+        (pkg, name)
+        for name in built
+        if not NOISE_PATTERN.match(name)
+        for pkg, ver in [split_version(name)]
+        if ver and not LIGHT_SUFFIX.search(ver)
+    ]
+    heavy = [name for pkg, name in packages if HEAVY_PACKAGES.match(pkg)]
+    return heavy or [name for _, name in packages] * (len(packages) > MAX_PACKAGE_BUILDS)
+
+
 def apply_hint(inputs, rebuilds):
     lines = [
         "On your machine (the Pi deploys origin/master daily):",
         f"  nix flake update {' '.join(sorted(inputs))}",
         "  git commit -m 'Bump flake inputs' flake.lock && git push",
     ]
-    if any(r.startswith("linux-rpi") for r in rebuilds):
-        lines.append("Warning: includes a kernel rebuild — ~8h on the Pi (no binary cache).")
+    heavy = heavy_builds(rebuilds)
+    if heavy:
+        lines.append(
+            "Warning: not in the binary caches, and the deploy refuses to compile "
+            f"them on the Pi: {', '.join(heavy[:10])}"
+        )
     return lines
 
 
@@ -173,7 +213,58 @@ def fetch_cves(old_rev, new_rev):
     return {k: sorted(v) for k, v in by_pkg.items()}
 
 
+def channel_lag(work_dir):
+    """Packages that stay on nvmd's nixpkgs pin and are older there than on the channel."""
+    result = subprocess.run(
+        ["nix", "eval", "--json",
+         f"path:{work_dir}#nixosConfigurations.ahiru.config.system.build.channelLag"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        sys.stderr.write(f"channel lag eval failed: {result.stderr[-2000:]}\n")
+        return {}
+    return json.loads(result.stdout)
+
+
+def lag_lines(lag):
+    if not lag:
+        return []
+    return [
+        "",
+        "=== Behind nixos-26.05 ===",
+        "(on nvmd's nixpkgs pin; only nginx and openssh follow the channel)",
+        *(f"  {pkg}: {v['pinned']} -> {v['channel']}" for pkg, v in sorted(lag.items())),
+    ]
+
+
+def subject_for(changes, new_versions, hash_only, sec_versions, closure_cves, lag):
+    if not changes:
+        behind = f"; {len(lag)} package(s) behind nixos-26.05" if lag else ""
+        return f"No upstream updates{behind}"
+    if not new_versions and not hash_only:
+        return "Flake bump, no closure impact"
+    if sec_versions:
+        return (
+            f"Security-sensitive updates: {len(sec_versions)} pkg, "
+            f"{closure_cves} CVEs in closure"
+        )
+    if new_versions:
+        return f"{len(new_versions)} closure package update(s) available"
+    return f"{len(hash_only)} hash-only rebuilds, no version changes"
+
+
+def refuse_heavy():
+    """`nix build --dry-run` output on stdin; exits 1 listing what is too heavy."""
+    built, _ = parse_plan(sys.stdin.read())
+    heavy = heavy_builds(built)
+    print("\n".join(heavy))
+    sys.exit(1 if heavy else 0)
+
+
 def main():
+    if sys.argv[1:] == ["heavy"]:
+        refuse_heavy()
     if len(sys.argv) != 4:
         sys.stderr.write("usage: analyze-flake-update OLD_LOCK NEW_LOCK WORK_DIR\n")
         sys.exit(2)
@@ -181,12 +272,14 @@ def main():
     old = load(old_lock)
     new = load(new_lock)
     changes = input_diff(old, new)
+    lag = channel_lag(work_dir)
 
     if not changes:
-        print("No upstream updates")
+        print(subject_for(changes, [], [], [], 0, lag))
         print()
         print("Daily flake-update check on ahiru.pl found no new revisions on any input.")
         print("(Sent as a heartbeat — service is alive.)")
+        sys.stdout.writelines(f"{line}\n" for line in lag_lines(lag))
         return
 
     drybuild_rc, drybuild_out = dry_build(work_dir)
@@ -202,13 +295,15 @@ def main():
         print("=== Dry-build output (last 40 lines) ===")
         print("\n".join(drybuild_out.splitlines()[-40:]))
         return
-    rebuilds = parse_rebuilds(drybuild_out)
-    new_versions, hash_only = classify(rebuilds, current_closure())
+    rebuilds, fetches = parse_plan(drybuild_out)
+    new_versions, hash_only = classify(rebuilds + fetches, current_closure())
 
     cves_by_pkg = {}
-    nixpkgs_change = changes.get("nixpkgs")
-    if nixpkgs_change and nixpkgs_change[0] and nixpkgs_change[1]:
-        cves_by_pkg = fetch_cves(nixpkgs_change[0], nixpkgs_change[1])
+    for node in ("nixpkgs", "nixpkgs-sec"):
+        old_rev, new_rev = changes.get(node, (None, None))
+        if old_rev and new_rev:
+            for pkg, cves in fetch_cves(old_rev, new_rev).items():
+                cves_by_pkg[pkg] = sorted({*cves_by_pkg.get(pkg, []), *cves})
 
     sec_versions = [v for v in new_versions if SECURITY_PATTERN.match(v[0])]
     sec_hash_only = [h for h in hash_only if SECURITY_PATTERN.match(h[0])]
@@ -216,18 +311,7 @@ def main():
         len(cves_by_pkg.get(pkg, [])) for pkg, _, _ in new_versions
     )
 
-    # Subject (first line)
-    if not new_versions and not hash_only:
-        subject = "Flake bump, no closure impact"
-    elif sec_versions:
-        subject = (
-            f"Security-sensitive updates: {len(sec_versions)} pkg, "
-            f"{closure_cves} CVEs in closure"
-        )
-    elif new_versions:
-        subject = f"{len(new_versions)} closure package update(s) available"
-    else:
-        subject = f"{len(hash_only)} hash-only rebuilds, no version changes"
+    subject = subject_for(changes, new_versions, hash_only, sec_versions, closure_cves, lag)
 
     print(subject)
     print()
@@ -266,8 +350,9 @@ def main():
     if not new_versions and hash_only:
         print()
         print(f"({len(hash_only)} hash-only rebuilds total — same versions, "
-              "would recompile only.)")
+              "built against changed inputs.)")
 
+    sys.stdout.writelines(f"{line}\n" for line in lag_lines(lag))
     print()
     print("=== To apply ===")
     print("\n".join(apply_hint(changes, rebuilds)))

@@ -208,7 +208,7 @@ notify_email: "your-email@example.com"
 # secrets/monitoring.yaml - Health alert config
 notify_email: "your-email@example.com"
 disk_threshold: 90      # Alert when disk > 90% full
-temp_threshold: 73      # Alert when CPU > 72°C
+temp_threshold: 80      # Alert when CPU >= 80°C (idles 67-75, throttles at 85)
 memory_threshold: 90    # Alert when RAM > 90% used
 ```
 

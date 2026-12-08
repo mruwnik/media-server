@@ -19,7 +19,10 @@ cfg() {
     fi
     printf '%s' "${val:-$def}"
 }
-TEMP_THRESHOLD="${TEMP_THRESHOLD:-$(cfg temp_threshold 75)}"
+# The CPU idles at 67-75°C (p95) and the firmware hard-throttles at 85. 80 is
+# only reached under sustained load; a spike to 85 between two hourly samples
+# is caught by host.sh's throttle bits.
+TEMP_THRESHOLD="${TEMP_THRESHOLD:-$(cfg temp_threshold 80)}"
 MEMORY_THRESHOLD="${MEMORY_THRESHOLD:-$(cfg memory_threshold 90)}"
 SYN_SENT_THRESHOLD="${SYN_SENT_THRESHOLD:-$(cfg syn_sent_threshold 600)}"
 PROC_SOCKETS_THRESHOLD="${PROC_SOCKETS_THRESHOLD:-$(cfg proc_sockets_threshold 500)}"

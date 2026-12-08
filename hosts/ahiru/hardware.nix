@@ -52,6 +52,21 @@
     memoryPercent = 50;
   };
 
+  # zram is RAM too, so a runaway build doesn't hit a wall and get OOM-killed:
+  # the box thrashes for hours (10h on 11-12) with ssh unusable. earlyoom kills
+  # the biggest process once RAM and swap are both nearly gone. Not
+  # systemd-oomd: the rpi kernel boots with PSI off.
+  services.earlyoom = {
+    enable = true;
+    freeMemThreshold = 5;
+    freeSwapThreshold = 10;
+    # A build started by hand with sudo runs outside the capped units.
+    extraArgs = [ "--prefer" "^(cc1|cc1plus|ld|rustc|nix)$" ];
+  };
+  # What must outlive the squeeze to get back in (sshd protects itself).
+  systemd.services.nginx.serviceConfig.OOMScoreAdjust = -500;
+  systemd.services.mcp.serviceConfig.OOMScoreAdjust = -500;
+
   # Persistent logs on the USB-HDD root so crashes survive a reboot.
   # (Was volatile/tmpfs from the SD-card era; root now lives on an ext4
   # partition on the USB disk, where journal writes are cheap. Capped at 1G
