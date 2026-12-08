@@ -5,12 +5,23 @@ let
   # flow from them is logged and alerted on by tests/checks/security.sh.
   # mcp is logged too (it legitimately calls a few APIs) for the daily review.
   # Static users only: a name iptables can't resolve aborts the firewall.
-  watchedUsers = [ "nginx" "mpd" "radicale" "mcp" ];
+  silentUsers = [ "nginx" "mpd" "radicale" ];
+  watchedUsers = silentUsers ++ [ "mcp" ];
   # Byte counters for log-review's Traffic section; position + 1 is the user's connmark.
   accountedUsers = [ "torrents" ] ++ watchedUsers;
-  # Services whose every exec is alerted on by tests/checks/security.sh.
-  execWatchedUsers = [ "torrents" "nginx" "mpd" "radicale" ];
+  # Services whose every exec is recorded; tests/checks/security.sh alerts on
+  # the first four and, until their normal set is known, only reports the rest.
+  # blog, filen and acme are left out: their units are shell scripts on timers
+  # (git, node, lego every few minutes), so there is no quiet baseline.
+  execWatchedUsers = [ "torrents" "nginx" "mpd" "radicale" "mcp" "calibre" "crowdsec" ];
   forEachUser = users: f: lib.concatLines (lib.imap1 f users);
+  # The module links each local parser/scenario under its store-hash name and
+  # never removes the old link. CrowdSec keeps one file per item name (the last
+  # in sort order), so an outdated whitelist stayed live after every edit.
+  crowdsecRelink = pkgs.writeShellScript "crowdsec-relink-local-config" ''
+    ${pkgs.findutils}/bin/find /etc/crowdsec -type l -lname '/nix/store/*' -delete
+    ${pkgs.systemd}/bin/systemd-tmpfiles --create --prefix=/etc/crowdsec
+  '';
 in
 {
   networking.firewall.extraCommands = ''
@@ -41,6 +52,16 @@ in
     ip6tables -A out-torrents -d fc00::/7 -j REJECT
     ip6tables -A out-torrents -d fe80::/10 -j REJECT
 
+    # Loopback is these services' normal traffic and stays unlogged, except
+    # DNS: blocky forwards any name upstream, so a lookup is a way off the box
+    # that leaves no out-watch line. (resolv.conf names the LAN address, which
+    # also routes via lo.)
+    ${lib.concatMapStrings (u: ''
+      ip46tables -A out-watch -o lo -p udp --dport 53 -m owner --uid-owner ${u} -m conntrack --ctstate NEW \
+        -m limit --limit 6/min --limit-burst 20 -j LOG --log-prefix "lo-dns ${u}: "
+      ip46tables -A out-watch -o lo -p tcp --dport 53 --syn -m owner --uid-owner ${u} \
+        -m limit --limit 6/min --limit-burst 20 -j LOG --log-prefix "lo-dns ${u}: "
+    '') silentUsers}
     ip46tables -A out-watch -o lo -j RETURN
     ip46tables -A out-watch -m owner --uid-owner torrents -m conntrack --ctstate NEW -j out-torrents
     ${lib.concatMapStrings (u: ''
@@ -75,21 +96,31 @@ in
     ip46tables -D INPUT -j acct-in 2>/dev/null || true
   '';
 
-  # Tripwire: these services never exec anything, bar the rtorrent/Flood
-  # helpers. Execs by systemd itself (ExecStart*, ExecReload: ppid 1) are
-  # excluded. Coreutils is one multicall binary here (rtorrent's mkdir/mv/
-  # chown/chmod, Flood's df every 10s), so it is excluded for rtorrent's uid;
-  # its start-up `sh -c` calls are filtered by argv in tests/checks/security.sh.
+  # Tripwire: these services run no programs beyond a known handful, so every
+  # exec they make is recorded and tests/checks/security.sh compares the
+  # command lines against tests/checks/svc-exec.expected. No exemptions here:
+  # ppid=1 (systemd's own ExecStart) is also what an orphaned process has, and
+  # coreutils is one binary for mv, cat, cp and dd alike. b32 because a 32-bit
+  # ARM binary's execve is a different syscall table.
   security.auditd.enable = true;
+  # ~13 MB a day before Flood's `df` (every 10 s) was recorded; some 20 MB
+  # with it. Unrotated it was one 400 MB file that the hourly check's ausearch
+  # read end to end.
+  security.auditd.settings = {
+    max_log_file = 50;
+    max_log_file_action = "rotate";
+    num_logs = 6;
+  };
   security.audit = {
     enable = true;
     rules = [
       # systemd loads/unloads cgroup BPF on every unit start: ~25k BPF records
       # (+ SYSCALL/PROCTITLE each) a day, most of the journal's volume.
       "-a never,exclude -F msgtype=BPF"
-      "-a never,exit -F arch=b64 -S execve,execveat -F ppid=1"
-      "-a never,exit -F arch=b64 -S execve -F uid=torrents -F exe=${pkgs.coreutils}/bin/coreutils"
-    ] ++ map (u: "-a always,exit -F arch=b64 -S execve,execveat -F success=1 -F uid=${u} -k svc-exec") execWatchedUsers;
+    # b32 last: auditctl -R stops at a rule it rejects.
+    ] ++ lib.concatMap (arch: map (u:
+      "-a always,exit -F arch=${arch} -S execve,execveat -F success=1 -F uid=${u} -k svc-exec"
+    ) execWatchedUsers) [ "b64" "b32" ];
   };
 
   # Bans IPs that brute-force sshd or probe nginx, and pulls the community
@@ -104,14 +135,38 @@ in
         { source = "journalctl"; journalctl_filter = [ "_SYSTEMD_UNIT=sshd.service" ]; labels.type = "syslog"; }
         { source = "file"; filenames = [ "/var/log/nginx/access.log" "/var/log/nginx/error.log" ]; labels.type = "nginx"; }
       ];
-      # LAN is already covered by the hub's crowdsecurity/whitelists.
+      # The rest of the LAN stays bannable: the hub's crowdsecurity/whitelists
+      # (all private ranges) is not installed.
       parsers.s02Enrich = [{
         name = "ahiru/whitelists";
-        description = "Own static WAN IP (LAN clients hairpinning via the router) and the Claude.ai MCP connector";
+        description = "Own static WAN IP (LAN clients hairpinning via the router), the laptop's reserved LAN IP and the Claude.ai MCP connector";
         whitelist = {
           reason = "own traffic";
-          ip = [ "195.22.98.199" ];
+          ip = [ "195.22.98.199" "192.168.0.105" ];
           cidr = [ "160.79.104.0/21" ];
+        };
+      }];
+      # The hub's http-generic-bf leaks one failure per 10s, so a patient
+      # guesser never fills it. Radicale checks passwords itself, so its
+      # failures only show as access-log 401s; the ones without a username are
+      # every DAV client's first, unauthenticated request.
+      scenarios = [{
+        type = "leaky";
+        name = "ahiru/http-auth-slow-bf";
+        description = "Slow basic-auth guessing against nginx or Radicale";
+        filter = "evt.Meta.service == 'http' && (evt.Meta.sub_type == 'auth_fail' || (evt.Meta.log_type == 'http_access-log' && evt.Meta.http_status == '401' && evt.Meta.http_path startsWith '/radicale/' && evt.Parsed.remote_user not in ['', '-']))";
+        groupby = "evt.Meta.source_ip";
+        capacity = 10;
+        leakspeed = "5m";
+        blackhole = "5m";
+        labels = {
+          confidence = 3;
+          spoofable = 0;
+          classification = [ "attack.T1110" ];
+          behavior = "http:bruteforce";
+          label = "HTTP slow bruteforce";
+          service = "http";
+          remediation = true;
         };
       }];
       profiles = [{
@@ -135,7 +190,14 @@ in
     PrivateUsers = lib.mkForce false;
     # Every start runs `cscli hub update`, which fails if blocky isn't up yet.
     Restart = "on-failure";
+    # "-": a failed relink must not keep crowdsec down; the hourly check
+    # reports leftover links.
+    ExecStartPre = lib.mkAfter [ "-+${crowdsecRelink}" ];
   };
+  # Local parsers and scenarios reach the unit only through tmpfiles links, so
+  # editing them would not restart it.
+  systemd.services.crowdsec.restartTriggers =
+    [ (builtins.hashString "sha256" (builtins.toJSON config.services.crowdsec.localConfig)) ];
   # go-re2 runs on wazero's interpreter here: compiling the grok patterns takes
   # >15 min of CPU instead of ~5s with Go's regexp.
   systemd.services.crowdsec.environment = {
@@ -146,7 +208,15 @@ in
     GOGC = "50";
     GOMEMLIMIT = "150MiB";
   };
-  users.users.crowdsec.extraGroups = [ "nginx" ];
+  # Only nginx's logs: group nginx would also open the TLS keys (acme:nginx
+  # 0640) to a daemon that parses attacker-written lines. The default ACL
+  # covers files created after a rotation. An activation script, so it is in
+  # place before crowdsec restarts without the group.
+  system.activationScripts.crowdsecNginxLogs = lib.stringAfter [ "users" ] ''
+    install -d -o nginx -g nginx -m 0750 /var/log/nginx
+    ${pkgs.acl}/bin/setfacl -R -m u:crowdsec:rX /var/log/nginx
+    ${pkgs.acl}/bin/setfacl -d -m u:crowdsec:r /var/log/nginx
+  '';
   # The module's setup runs `cscli machines add` before `capi register`, and the
   # former refuses to start without the CAPI credentials file.
   systemd.tmpfiles.rules = [

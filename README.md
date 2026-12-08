@@ -14,7 +14,7 @@ NixOS configuration for **ahiru** - a Raspberry Pi 4 home server running at [ahi
 | **Radicale** | 5232 | CalDAV calendar (`media.ahiru.pl/radicale/`) |
 | **myMPD** | 8080 | Music player (`media.ahiru.pl/music`) |
 | **MPD HTTP** | 8030 | Music streaming |
-| **git-shell** | 22 (WAN 2222) | SSH git hosting (`ssh://git@git.ahiru.pl:2222/~/dan/repo.git`) |
+| **git-shell** | 22, 2222 (LAN; WAN 2222 → 22) | SSH git hosting (`ssh://git@git.ahiru.pl:2222/~/dan/repo.git`) |
 | **msmtp** | - | Outbound email via Migadu |
 
 ## Structure
@@ -208,7 +208,7 @@ notify_email: "your-email@example.com"
 # secrets/monitoring.yaml - Health alert config
 notify_email: "your-email@example.com"
 disk_threshold: 90      # Alert when disk > 90% full
-temp_threshold: 73      # Alert when CPU > 72°C
+temp_threshold: 80      # Alert when CPU >= 80°C (idles 67-75, throttles at 85)
 memory_threshold: 90    # Alert when RAM > 90% used
 ```
 

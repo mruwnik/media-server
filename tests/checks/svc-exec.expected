@@ -1,0 +1,56 @@
+# Command lines the watched service users are expected to run, as
+# "user: argv" extended regexes anchored at the start (checks/security.sh).
+# STORE stands for one /nix/store/<hash>-<name>. Anything not matched here is
+# reported, so keep each line as tight as the command allows: an intruder who
+# runs exactly one of these gains nothing.
+#
+# The audit record holds argv as the kernel left it. A script shows up as
+# "<interpreter> [shebang arg] <script path> <args>", never under its own name,
+# and a nixpkgs wrapper shows up twice: the bash wrapper, then its target.
+
+# This battery probing access as a service user (lib.sh: can).
+[a-z-]+: (/[^ ]*/)?test -[rwx] /
+
+# rtorrent's rc: start-up sh calls, RPC socket chown/chmod, moving a finished
+# download. Its ExecStartPre lock checks. Flood's df for the disk gauge.
+torrents: sh -c "?mkdir -p( /media/data/Unsorted/[A-Za-z./]*)+"? ?$
+torrents: sh -c "?echo >/media/data/Unsorted/session/rtorrent\.pid [0-9]+"? ?$
+torrents: mkdir -p /media/data/Unsorted/
+torrents: mv -u /media/data/Unsorted/
+torrents: chown :torrents /run/rtorrent/rpc\.sock ?$
+torrents: chmod g\+w,o= /run/rtorrent/rpc\.sock ?$
+torrents: STORE/bin/bash -c if test -e /media/data/Unsorted/session/rtorrent\.lock && test -z \$\(STORE/bin/pidof rtorrent\); then rm -f /media/data/Unsorted/session/rtorrent\.lock; fi ?$
+torrents: STORE/bin/bash -c STORE/bin/pidof rtorrent \|\| rm -f /media/data/Unsorted/\.session/rtorrent\.lock ?$
+torrents: STORE/bin/pidof rtorrent ?$
+torrents: rm -f /media/data/Unsorted/\.?session/rtorrent\.lock ?$
+torrents: STORE/bin/rtorrent -n -o system\.daemon\.set=true -o import=STORE ?$
+torrents: (STORE/bin/bash -e STORE/bin/flood|STORE/bin/node STORE/lib/node_modules/flood/dist/index\.js) --host 127\.0\.0\.1 --port 3000 --baseuri /torrents --rundir /var/lib/flood --auth default ?$
+torrents: df( |$)
+
+# Config test (preStart and reload), reload signal, logrotate's gzip.
+nginx: STORE/bin/bash( -e)? STORE/bin/nginx-pre-start ?$
+nginx: STORE/bin/nginx -c STORE( -t)? ?$
+nginx: STORE/bin/kill -HUP [0-9]+ ?$
+nginx: (STORE/bin/bash -e )?STORE/bin/gzip ?$
+
+# preStart installs the config; mpd-rescan.service runs mpc daily.
+mpd: STORE/bin/bash( -e)? STORE/bin/mpd-pre-start ?$
+mpd: install -m 600 STORE /run/mpd/mpd\.conf ?$
+mpd: STORE/bin/mpd --systemd /run/mpd/mpd\.conf ?$
+mpd: STORE/bin/mpc update --wait ?$
+
+# platform.platform() runs `uname -p` for the start-up log line.
+radicale: (STORE/bin/bash -e STORE/bin/radicale|STORE/bin/python3\.[0-9]+ STORE/bin/\.radicale-wrapped) -C STORE ?$
+radicale: uname -p ?$
+
+# Under observation (warnings, not alerts): start-up only is known so far.
+mcp: /var/lib/mcp/repo/\.venv/bin/python[0-9.]* /var/lib/mcp/repo/\.venv/bin/(local-mcp|anime-check) ?$
+calibre: STORE/bin/bash( -e)? STORE ?$
+calibre: (STORE/bin/bash -e STORE/bin/calibre-web|STORE/bin/python3\.[0-9]+ STORE/bin/\.calibre-web-wrapped) -p /var/lib/calibre-web/app\.db -g /var/lib/calibre-web/gdrive\.db( -i 127\.0\.0\.1)? ?$
+calibre: STORE/bin/sqlite3 /var/lib/calibre-web/app\.db update settings set
+crowdsec: STORE/bin/bash( -e)? STORE/bin/(crowdsec-setup|crowdsec-firewall-bouncer-register-start) ?$
+crowdsec: (STORE/bin/bash )?STORE/bin/cscli( |$)
+crowdsec: STORE/bin/crowdsec -c STORE -(t -error|info) ?$
+crowdsec: STORE/bin/mkdir -p /var/lib/crowdsec/
+crowdsec: STORE/bin/grep -q password /var/lib/crowdsec/
+crowdsec: STORE/bin/kill -HUP [0-9]+ ?$

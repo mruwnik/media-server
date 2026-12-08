@@ -2,6 +2,16 @@
 
 let
   primaryEmail = config.ahiru.primaryUser.email;
+  # Server-level, so they only hold while no location has an add_header of its
+  # own. SAMEORIGIN, not DENY: calibre-web sends SAMEORIGIN itself and two
+  # different values conflict. same-origin, not no-referrer: Flask-WTF
+  # (calibre-web) rejects HTTPS form posts that carry no Referer.
+  securityHeaders = hsts: ''
+    add_header Strict-Transport-Security "${hsts}" always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy same-origin always;
+  '';
 in
 {
   # Group for services that need to read htpasswd file
@@ -32,6 +42,10 @@ in
     recommendedOptimisation = true;
     recommendedProxySettings = true;
     recommendedTlsSettings = true;
+
+    # A second error log, next to stderr (the journal, which log-review reads):
+    # CrowdSec tails this file for failed basic-auth logins and limit_req hits.
+    appendConfig = "error_log /var/log/nginx/error.log;";
 
     # Password guessing on the MCP login form: only POSTs count (an empty key
     # is not limited), so loading the page never trips it.
@@ -76,9 +90,7 @@ in
       enableACME = true;
       forceSSL = true;
       globalRedirect = "ahiru.pl";
-      extraConfig = ''
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-      '';
+      extraConfig = securityHeaders "max-age=31536000; includeSubDomains";
     };
 
     # ahiru.pl - Hugo static blog
@@ -98,9 +110,8 @@ in
       extraConfig = ''
         error_page 404 /404.html;
         disable_symlinks on from=$document_root;
-        # Server-level, so it only holds while no location has an add_header of
-        # its own. includeSubDomains: every ahiru.pl name served anywhere is HTTPS.
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        # includeSubDomains: every ahiru.pl name served anywhere is HTTPS.
+        ${securityHeaders "max-age=31536000; includeSubDomains"}
       '';
 
       # Local MCP server - /mcp (manages its own auth)
@@ -122,6 +133,13 @@ in
       };
       locations."/token" = {
         proxyPass = "http://127.0.0.1:3001/token";
+        extraConfig = ''
+          proxy_intercept_errors off;
+          limit_req zone=oauth burst=10 nodelay;
+        '';
+      };
+      locations."/revoke" = {
+        proxyPass = "http://127.0.0.1:3001/revoke";
         extraConfig = ''
           proxy_intercept_errors off;
           limit_req zone=oauth burst=10 nodelay;
@@ -156,8 +174,7 @@ in
       root = "/var/www/media";
       extraConfig = ''
         limit_req zone=auth burst=200 nodelay;
-        # See ahiru.pl.
-        add_header Strict-Transport-Security "max-age=31536000" always;
+        ${securityHeaders "max-age=31536000"}
       '';
 
       # Static files
@@ -191,6 +208,11 @@ in
           # Anime/Frieren.S01.1080p/) fooled the old extension-filter regex
           # into 403ing directory listings.
           if ($uri ~ "^/files/(?!$|Anime/|Films/|Serials/|Unsorted/)") {
+            return 404;
+          }
+          # autoindex only hides dot entries from the parent's listing;
+          # Unsorted/.session/ and .watch/ listed every torrent ever added.
+          if ($uri ~ "/\.") {
             return 404;
           }
 
@@ -253,6 +275,10 @@ in
           proxy_set_header Host $host;
         '';
       };
+
+      # Radicale's management UI: DAV clients never use it, and it is the
+      # one proxied app page with no nginx auth in front.
+      locations."/radicale/.web".return = "404";
 
       # Flood torrent UI - /torrents
       locations."/torrents" = {

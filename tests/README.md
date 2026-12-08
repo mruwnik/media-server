@@ -27,12 +27,15 @@ tests/
     torrent.sh      rtorrent rpc socket
     backups.sh      filen-sync timer armed + last run success + recent
     resources.sh    CPU temp + memory (fail past thresholds) + load (WARN)
-    host.sh         disk usage + disk SMART vs baseline + under-voltage/throttling
+    host.sh         disk usage + disk SMART vs baseline + disk temp (WARN 55, fail 60)
+                    + under-voltage/throttling
+    deploy.sh       running system == origin/master; fails once a commit waits > 26h
     public.sh       blog/portal/auth-gate via the real domains (DNS+TLS)  [takes -u]
     wan.sh          ahiru.pl/media/git A records == the Pi's egress IP (stale DNS after an
                     ISP IP change). Pi-only
     security.sh     compromise tripwires (outbound from service users, blocked
-                    rtorrent destinations, execs by services via auditd)
+                    rtorrent destinations, execs by services via auditd) and
+                    crowdsec's file access + stale local config
     log-review.sh   daily: Claude reads yesterday's log-review digest (key in
                     /etc/anthropic-api-key; SKIPs without it). Not hourly: paid call
   diagnostics.sh    runs every checks/*.sh, aggregates, prints OVERALL verdict

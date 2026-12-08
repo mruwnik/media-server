@@ -1,13 +1,55 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   primaryUser = config.ahiru.primaryUser.name;
   bookLibrary = "/media/data/Books";
+
+  # calibre-web edits metadata, regenerates covers and takes uploads;
+  # ${primaryUser} curates by hand and must reach what calibre created. The
+  # rest of `users`, the owning group, only reads.
+  libraryAcl = perms: "u:calibre:${perms}w,u:${primaryUser}:${perms}w,g::${perms}";
+  dirAcl = libraryAcl "rx";
+  defaultAcl = lib.concatMapStringsSep "," (e: "d:${e}") (lib.splitString "," "${dirAcl},o::rx");
+
+  # What calibre creates inherits the default ACL; the stamp pass covers books
+  # moved in. The stamp is named after the ACL, so changing it redoes the tree.
+  calibreAcl = pkgs.writeShellScript "calibre-library-acl" ''
+    set -euo pipefail
+    export PATH=${lib.makeBinPath [ pkgs.acl pkgs.findutils pkgs.coreutils pkgs.util-linux ]}
+    mountpoint -q /media/data && [ -d ${bookLibrary} ] || exit 0
+    mkdir -p /var/lib/calibre-web
+    stamp=/var/lib/calibre-web/.acl-stamp-${builtins.substring 0 8 (builtins.hashString "sha256" defaultAcl)}
+    newer=()
+    [ -e "$stamp" ] && newer=(-cnewer "$stamp")
+    # -b/-k: the tree carried g:users:rwx and stray entries for rumun,
+    # torrents and mcp; whatever else is on a file goes. o-w: some of it was
+    # world-writable.
+    find ${bookLibrary} -type f "''${newer[@]}" -exec setfacl -b -m ${libraryAcl "r"} {} +
+    find ${bookLibrary} -type d "''${newer[@]}" -exec setfacl -b -k -m ${dirAcl},${defaultAcl} {} +
+    find ${bookLibrary} \( -type d -o -type f \) "''${newer[@]}" -perm /o+w -exec chmod o-w {} +
+    # After, not before: setfacl itself bumps ctime.
+    touch "$stamp"
+  '';
 in
 {
   # MPD HTTP stream: LAN only, it has no auth.
   networking.firewall.extraCommands = ''
     iptables -A nixos-fw -s 192.168.0.0/24 -p tcp --dport 8030 -j nixos-fw-accept
+
+    # calibre-web takes X-Remote-User on trust, so of the local users only
+    # nginx may reach it, plus the health check (root, or ${primaryUser} by hand).
+    iptables -D OUTPUT -o lo -p tcp --dport 8083 --syn -j calibre-web 2>/dev/null || true
+    iptables -F calibre-web 2>/dev/null || iptables -N calibre-web
+    for u in nginx root ${primaryUser}; do
+      iptables -A calibre-web -m owner --uid-owner "$u" -j RETURN
+    done
+    iptables -A calibre-web -j REJECT
+    # Only the SYN: later packets can outlive the socket the owner match needs.
+    iptables -A OUTPUT -o lo -p tcp --dport 8083 --syn -j calibre-web
+  '';
+
+  networking.firewall.extraStopCommands = ''
+    iptables -D OUTPUT -o lo -p tcp --dport 8083 --syn -j calibre-web 2>/dev/null || true
   '';
 
   # ============================================================
@@ -40,6 +82,7 @@ in
     serviceConfig = {
       # ExecStartPre overruns the 90s default when a switch loads the Pi.
       TimeoutStartSec = "5min";
+      ExecStartPre = [ "+${calibreAcl}" ];
       CapabilityBoundingSet = "";
       LockPersonality = true;
       NoNewPrivileges = true;
@@ -64,19 +107,17 @@ in
     };
   };
 
-  # Calibre user - system user to access Books directory.
-  # Member of `users` (the library's owning group) so calibre-web can WRITE the
-  # library: edit metadata, regenerate covers, and accept uploads. Group write
-  # comes from a g:users:rwx ACL whose mask is kept rwx by the 0775 tmpfiles
-  # rule in storage.nix.
+  # Not in `users`, the group of everyone's personal files: the library is
+  # granted by ACL, whose mask the 0775 tmpfiles rule in storage.nix keeps rwx.
   users.users.calibre = {
     isSystemUser = true;
     group = "calibre";
-    extraGroups = [ "users" ];
     home = bookLibrary;
     description = "Calibre-web service user";
   };
   users.groups.calibre = {};
+
+  system.activationScripts.calibreLibraryAcl = lib.stringAfter [ "users" ] "${calibreAcl}";
 
   # ============================================================
   # MPD - Music Player Daemon

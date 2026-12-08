@@ -28,8 +28,13 @@ in
 
         # Security
         "security" = "user";
-        "map to guest" = "bad user";
+        "map to guest" = "never";
         "guest account" = "nobody";
+        # No null-session listing of shares and accounts.
+        "restrict anonymous" = "2";
+        # Unsigned sessions can be relayed or altered by any LAN device.
+        "server signing" = "mandatory";
+        "server min protocol" = "SMB3";
 
         # Performance
         "socket options" = "TCP_NODELAY IPTOS_LOWDELAY";
@@ -116,9 +121,9 @@ in
     "z /media/data/Anime 0755 ${primaryUser} users -"
     "d /media/data/Audio 0755 ${primaryUser} users -"
     "z /media/data/Audio 0755 ${primaryUser} users -"
-    # 0775, not 0755: Books carries a g:users:rwx ACL (calibre writes via
-    # `users`), and on an ACL'd dir chmod's group bits set the mask — 0755
-    # would cap it to r-x on every switch/boot.
+    # 0775, not 0755: calibre writes Books through an ACL (media.nix), and on
+    # an ACL'd dir chmod's group bits set the mask — 0755 would cap it to r-x
+    # on every switch/boot.
     "d /media/data/Books 0775 ${primaryUser} users -"
     "z /media/data/Books 0775 ${primaryUser} users -"
     "d /media/data/Films 0755 ${primaryUser} users -"

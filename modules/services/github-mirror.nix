@@ -42,13 +42,15 @@ in
   # Bare mirrors stay out of backups/: they are rewritten on every fetch, and
   # Filen only uploads new files. The append-only bundle trail goes there instead.
   systemd.tmpfiles.rules = [
-    "d ${mirrors} 0750 ${user} users -"
+    "d ${mirrors} 0700 ${user} users -"
     "d /var/lib/github-mirror 0700 ${user} users -"
     "d ${keys} 0700 ${user} users -"
   ];
 
-  # Not tmpfiles: it refuses the dan -> root -> dan ownership path to repos/
-  system.activationScripts.githubMirrorBundles = lib.stringAfter [ "users" ] ''
+  # Not tmpfiles: it refuses the dan -> root -> dan ownership path to repos/.
+  # 0750, not 0700: on an ACL'd dir the group bits are the mask the uploader
+  # reads through. backup.nix's ACL is what keeps group and other out.
+  system.activationScripts.githubMirrorBundles = lib.stringAfter [ "users" "filenBackupAcl" ] ''
     install -d -o ${user} -g users -m 0750 ${bundles}
   '';
 

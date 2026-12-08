@@ -9,8 +9,10 @@ Ratings live in two places, kept in sync:
 Subcommands:
   rate <0-5> [uri]   rate the current track (or ``uri``); writes tag + sticker.
                      A rating of 1 also reaps (recoverably bins) and skips it.
-  reap               sync every rated song's sticker into its file tag, then
-                     bin every 1-star track. Meant for the hourly timer.
+  reap [--cap N]     sync every rated song's sticker into its file tag, then
+                     bin 1-star tracks, at most N a run. Exits 3 when it left
+                     some behind or met a sticker outside the library. Meant
+                     for the hourly timer.
   restore [query]    move the most recently binned track (or one matching
                      ``query``) back into the library.
   list               list everything currently in the bin.
@@ -36,6 +38,10 @@ LEDGER = os.path.join(BIN_ROOT, ".removed.tsv")
 
 # A rating of 1 star is the "bin me" signal.
 REAP_STARS = 1
+# Stickers can be set by anything that reaches MPD's port, so one run only
+# bins this many; more than that in an hour is not somebody rating by hand.
+REAP_CAP = 20
+EXIT_REFUSED = 3
 # Ratings that mean "noted, move on" — rate then skip to the next track.
 SKIP_STARS = (2, 3)
 POPM_EMAIL = "rating@ahiru"
@@ -301,10 +307,18 @@ def find_rated(mpd):
             uri = None
 
 
-def cmd_reap():
-    synced = reaped = 0
+def in_library(uri):
+    """Lexical only: the library itself may hold symlinks to other disks."""
+    root = os.path.normpath(MUSIC_ROOT)
+    return os.path.normpath(os.path.join(root, uri)).startswith(root + os.sep)
+
+
+def cmd_reap(cap=REAP_CAP):
+    synced = 0
     with MPD() as mpd:
-        rated = list(find_rated(mpd))
+        found = list(find_rated(mpd))
+        rated = [(uri, stars) for uri, stars in found if in_library(uri)]
+        foreign = [uri for uri, _ in found if not in_library(uri)]
         for uri, stars in rated:
             abspath = os.path.join(MUSIC_ROOT, uri)
             if os.path.exists(abspath):
@@ -313,11 +327,16 @@ def cmd_reap():
                     synced += 1
                 except Exception as exc:  # noqa: BLE001 - keep sweeping
                     print(f"  tag FAIL {uri}: {exc}", file=sys.stderr)
-        for uri, stars in rated:
-            if stars == REAP_STARS:
-                reap_one(mpd, uri)
-                reaped += 1
-    print(f"reap: synced {synced} tag(s), binned {reaped} one-star track(s)")
+        doomed = [uri for uri, stars in rated if stars == REAP_STARS]
+        for uri in doomed[:cap]:
+            reap_one(mpd, uri)
+    left = len(doomed[cap:])
+    print(f"reap: synced {synced} tag(s), binned {len(doomed) - left} one-star track(s)")
+    if left:
+        print(f"reap: REFUSED {left} more one-star track(s), over the cap of {cap} a run", file=sys.stderr)
+    for uri in foreign:
+        print(f"reap: REFUSED sticker outside the library: {uri!r}", file=sys.stderr)
+    return EXIT_REFUSED if left or foreign else 0
 
 
 def cmd_restore(query):
@@ -363,7 +382,8 @@ def main(argv=None):
     p_rate.add_argument("stars", type=int, choices=range(0, 6))
     p_rate.add_argument("uri", nargs="?", default="")
 
-    sub.add_parser("reap", help="sync stickers to tags, then bin 1-star tracks")
+    p_reap = sub.add_parser("reap", help="sync stickers to tags, then bin 1-star tracks")
+    p_reap.add_argument("--cap", type=int, default=REAP_CAP, help="most tracks to bin in this run")
 
     p_restore = sub.add_parser("restore", help="undo a binning")
     p_restore.add_argument("query", nargs="?", default=None)
@@ -374,7 +394,7 @@ def main(argv=None):
     if args.cmd == "rate":
         cmd_rate(args.stars, args.uri)
     elif args.cmd == "reap":
-        cmd_reap()
+        sys.exit(cmd_reap(args.cap))
     elif args.cmd == "restore":
         cmd_restore(args.query)
     elif args.cmd == "list":

@@ -8,6 +8,11 @@
     nixos-raspberrypi.url = "github:nvmd/nixos-raspberrypi/main";
     nixpkgs.follows = "nixos-raspberrypi/nixpkgs";
 
+    # The channel itself. nvmd's pin trails it by weeks, so the daemons facing
+    # the internet come from here (updates.nix); everything else stays on the
+    # pin, where swapping a library would recompile its dependents on the Pi.
+    nixpkgs-sec.url = "github:NixOS/nixpkgs/nixos-26.05";
+
     sops-nix = {
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -23,6 +28,8 @@
         nixos-raspberrypi.nixosModules.raspberry-pi-4.base
         sops-nix.nixosModules.sops
         ./hosts/ahiru
+        # Null for a path: build, which has no commit to name.
+        { system.configurationRevision = self.rev or self.dirtyRev or null; }
       ];
     };
 

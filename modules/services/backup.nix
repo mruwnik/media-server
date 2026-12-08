@@ -21,14 +21,32 @@ let
   };
   filenBackupJs = "${pkgs.nodejs}/bin/node ${filenBackup}/lib/filen-backup/filen_backup.js";
 
-  # The uploader runs as `filen` with read-only access via ACLs. New files
-  # get the default ACL, but a file created 0600 gets a --- mask, so files
-  # changed since the last pass are re-granted before every upload.
+  # Each tree under backups/ (taxes, mail, service secrets) is for its owner,
+  # root and the uploader only. Its top directory is the gate, re-asserted on
+  # every run; the walk that clears older grants below it runs once, since new
+  # files inherit the default ACL.
+  # The uploader runs as `filen` with read-only access via ACLs. A file
+  # created 0600 gets a --- mask, so files changed since the last pass are
+  # re-granted before every upload.
   filenAcl = pkgs.writeShellScript "filen-backup-acl" ''
     set -euo pipefail
     export PATH=${lib.makeBinPath [ pkgs.acl pkgs.findutils pkgs.coreutils pkgs.util-linux ]}
     mountpoint -q /media/data && [ -d ${backupRoot} ] || exit 0
-    mkdir -p ${stateDir}
+    mkdir -p ${stateDir}/private
+    setfacl -d -m g::---,o::--- ${backupRoot}
+    for tree in ${backupRoot}/*/; do
+      tree=''${tree%/}
+      # find would follow it out of the backups.
+      [ ! -L "$tree" ] || continue
+      name=''${tree##*/}
+      acl=u:filen:rX,u:${primaryUser}:rX,g::---,o::---,m::rX
+      [ "$name" != nadia ] || acl=u:nadia:rX,$acl
+      depth=(-maxdepth 0)
+      [ -e "${stateDir}/private/$name" ] || depth=()
+      find "$tree" "''${depth[@]}" \( -type d -o -type f \) -exec setfacl -b -m "$acl" {} +
+      find "$tree" "''${depth[@]}" -type d -exec setfacl -k -d -m "$acl" {} +
+      touch "${stateDir}/private/$name"
+    done
     stamp=${stateDir}/.acl-stamp
     newer=()
     [ -e "$stamp" ] && newer=(-cnewer "$stamp")
@@ -103,6 +121,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "filen";
+      # A run uploads whole files and the longest so far took 1h10; a kill
+      # mid-upload restarts that file, so stay far above any real one.
+      TimeoutStartSec = "12h";
       Group = "filen";
       StateDirectory = "filen-backup";
       StateDirectoryMode = "0700";
@@ -214,7 +235,7 @@ in
       done
       archive calendar --exclude=.Radicale.cache --exclude=.Radicale.lock media/data/calendar
       archive mpd --exclude=mpd.db --exclude=state var/lib/mpd
-      archive mcp --exclude=.venv --exclude=.cache var/lib/mcp
+      archive mcp var/lib/mcp/state
       archive mympd --exclude=cover var/lib/private/mympd
       archive calibre-web var/lib/calibre-web
       archive flood var/lib/flood

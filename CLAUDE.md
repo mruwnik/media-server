@@ -7,8 +7,13 @@ in `hosts/ahiru/`, service modules in `modules/services/`, imported by
 ## Deploy
 
 `origin/master` of `github.com/mruwnik/media-server` is the deploy branch — a
-root systemd timer (`modules/services/updates.nix`) pulls it daily and runs
-`nixos-rebuild switch`. To deploy now: push to master, then on the Pi
+root systemd timer (`modules/services/updates.nix`, `nixos_deploy.sh`) fetches it
+daily, verifies the signature, switches to exactly that commit and only then
+fast-forwards `~/nixos`. A failed deploy is retried every night (one mail per
+commit, then daily), and `tests/checks/deploy.sh` alerts once master has gone
+undeployed for 26h. The timer **refuses to compile anything heavy** on the Pi
+(`heavy_builds` in `analyze_flake_update.py`); a manual switch has no such
+guard, so dry-build first. To deploy now: push to master, then on the Pi
 `git -C ~/nixos pull --ff-only && sudo nixos-rebuild switch --flake .#ahiru`.
 Validate first without touching live: rsync the tree to `/tmp/x` on the Pi and
 `nixos-rebuild build --flake path:/tmp/x#ahiru`. `dan` has **passwordless sudo**
@@ -41,8 +46,9 @@ Commands (run as `dan`; file writes need the owner):
 - `mpdbin` — alias for `mpdrate 1` on the current track; `mpdbin --list` /
   `mpdbin --restore [query]`.
 - `mpd-rating reap` — hourly `mpd-reaper.timer`: syncs stickers→tags, then bins
-  every 1-star track to `/media/data/Music.bin` (recoverable via
-  `mpd-rating restore`).
+  1-star tracks to `/media/data/Music.bin` (recoverable via `mpd-rating
+  restore`). At most 20 a run: beyond that the unit fails (health mail) and the
+  rest wait for the next run, or for `mpd-rating reap --cap N` by hand.
 
 The MCP server (`raspberry-mcp`, separate repo) exposes `mpd_rate(stars, uri)`
 which only sets the sticker (mcp can't write files); the reaper persists it to

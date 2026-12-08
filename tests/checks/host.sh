@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# host.sh — host-level health: disk space, disk SMART and Pi power/throttling.
+# host.sh — host-level health: disk space, disk SMART and temperature, and Pi
+# power/throttling.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 . ./lib.sh
@@ -72,6 +73,13 @@ else
         elif [ "$raw" -le "$base" ]; then pass "SMART ${smart_name[$id]} sectors $raw (baseline $base)"
         else fail "SMART ${smart_name[$id]} sectors $raw" "above baseline $base in tests/checks/host.sh"; fi
     done
+    # The WD120EDGZ is rated to 60°C and sits at 55-59 in its enclosure; the
+    # warning is the standing reminder that it has no airflow.
+    hdd_temp=$(awk '$1 == 194 {print $10}' <<<"$smart")
+    if [ -z "$hdd_temp" ]; then fail "SMART temperature" "attribute 194 missing"
+    elif [ "$hdd_temp" -ge 60 ]; then fail "disk temp ${hdd_temp}°C" ">= 60°C, the drive's rated maximum"
+    elif [ "$hdd_temp" -ge 55 ]; then warn "disk temp ${hdd_temp}°C" ">= 55°C"
+    else pass "disk temp ${hdd_temp}°C (< 55)"; fi
 fi
 
 finish

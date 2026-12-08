@@ -16,7 +16,7 @@ let
   # scripts) provides setuid sudo for calibre.sh's write-access drop to calibre.
   checkPath = with pkgs; [
     bash coreutils gawk gnugrep gnused systemd curl smartmontools
-    sqlite iproute2 procps libraspberrypi yq jq msmtp audit dnsutils
+    sqlite iproute2 procps libraspberrypi yq jq msmtp audit dnsutils git
   ] ++ [ config.networking.firewall.package ];
 in
 {
@@ -27,14 +27,14 @@ in
   # tests/notify.sh. Configure in /etc/monitoring-config:
   #   notify_email: "your@email.com"
   #   disk_threshold: 90        # (host.sh)      Alert when disk > 90% full
-  #   temp_threshold: 75        # (resources.sh) Alert when CPU > 74°C
+  #   temp_threshold: 80        # (resources.sh) Alert when CPU >= 80°C
   #   memory_threshold: 90      # (resources.sh) Alert when RAM > 90% used
   #   syn_sent_threshold: 600   # (resources.sh) Alert when > 600 sockets in SYN-SENT
   #   proc_sockets_threshold: 500 # (resources.sh) Alert when one process holds > 500 sockets
   #   conntrack_threshold: 50   # (resources.sh) Alert when conntrack table > 50% full
   #
   # Coverage lives in tests/ — services, calibre, media, mpd, torrent, backups,
-  # resources, host (disk/under-voltage) and the public surface.
+  # resources, host (disk/under-voltage), deploy and the public surface.
   #
 
   # Check every hour
@@ -56,6 +56,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "root";
+      # Runs take about a minute. A check blocked on a stalled disk would
+      # otherwise leave the unit activating, and the timer never fires again.
+      TimeoutStartSec = "10min";
     };
 
     # Run a subset of the battery. Each check writes failure lines to stdout
@@ -70,7 +73,7 @@ in
       HC="${healthChecks}"
       # mpd's :8030 stream is a warning (never alerts); the public checks hairpin
       # through the real domains. Drop a check name here to stop monitoring it.
-      CHECKS="systemd calibre media mpd torrent backups resources host public wan security"
+      CHECKS="systemd calibre media mpd torrent backups resources host deploy public wan security"
 
       fails="$(mktemp)"
       trap 'rm -f "$fails"' EXIT
@@ -99,6 +102,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "root";
+      TimeoutStartSec = "10min";
     };
     script = ''
       set -u

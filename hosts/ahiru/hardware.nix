@@ -52,6 +52,21 @@
     memoryPercent = 50;
   };
 
+  # zram is RAM too, so a runaway build doesn't hit a wall and get OOM-killed:
+  # the box thrashes for hours (10h on 11-12) with ssh unusable. earlyoom kills
+  # the biggest process once RAM and swap are both nearly gone. Not
+  # systemd-oomd: the rpi kernel boots with PSI off.
+  services.earlyoom = {
+    enable = true;
+    freeMemThreshold = 5;
+    freeSwapThreshold = 10;
+    # A build started by hand with sudo runs outside the capped units.
+    extraArgs = [ "--prefer" "^(cc1|cc1plus|ld|rustc|nix)$" ];
+  };
+  # What must outlive the squeeze to get back in (sshd protects itself).
+  systemd.services.nginx.serviceConfig.OOMScoreAdjust = -500;
+  systemd.services.mcp.serviceConfig.OOMScoreAdjust = -500;
+
   # Persistent logs on the USB-HDD root so crashes survive a reboot.
   # (Was volatile/tmpfs from the SD-card era; root now lives on an ext4
   # partition on the USB disk, where journal writes are cheap. Capped at 1G
@@ -67,11 +82,18 @@
   # When the USB disk stalls, tasks pile up in uninterruptible sleep (D-state)
   # and the box wedges with no trace. Lower the hung-task warning threshold and
   # never stop warning, so a stalled task dumps its kernel stack into the
-  # now-persistent journal. Warn-only: hung_task_panic stays 0 (no auto-reboot).
+  # now-persistent journal. Warn-only: hung_task_panic stays 0, so a stalled
+  # disk alone does not reboot the box.
   boot.kernel.sysctl = {
     "kernel.hung_task_timeout_secs" = 60;
     "kernel.hung_task_warnings" = -1;
+    # A panicked headless box otherwise sits dead until someone power-cycles it.
+    "kernel.panic" = 10;
   };
+
+  # A wedged box (kernel hang, or PID 1 stalled) resets itself instead of
+  # staying silent until someone notices. 15s is the bcm2835 watchdog's limit.
+  systemd.settings.Manager.RuntimeWatchdogSec = "15s";
 
   # The USB HDD (bridge queue depth 1) is saturated by rtorrent's random seed
   # reads. With the default nr_requests=2 every extra request blocks in

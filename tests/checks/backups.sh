@@ -89,4 +89,17 @@ else
     [ -w "$STATE" ] && cp "$REPORT" "$PREV"
 fi
 
+# The backups hold taxes, mail and service secrets: only the owner, root and
+# the uploader get in. rumun stands for group `users`, nobody for everyone else.
+if sudo -n true 2>/dev/null; then
+    for u in nobody rumun mcp calibre; do
+        open=$(for d in /media/data/backups/*/ /media/data/git-mirrors; do
+            can "$u" -x "$d" && echo "$d"; done | paste -sd ' ' -)
+        if [ -z "$open" ]; then pass "$u is kept out of the backups"
+        else fail "$u can enter backups" "$open"; fi
+    done
+else
+    skip "backup privacy" "needs passwordless sudo"
+fi
+
 finish
