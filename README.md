@@ -31,8 +31,7 @@ NixOS configuration for **ahiru** - a Raspberry Pi 4 home server running at [ahi
 │   ├── common/
 │   │   ├── networking.nix # Firewall, DNS
 │   │   ├── users.nix      # User accounts + SSH key gen
-│   │   ├── security.nix   # Hardening
-│   │   └── first-boot-install.nix  # HDD migration
+│   │   └── security.nix   # Hardening
 │   └── services/
 │       ├── nginx.nix      # Reverse proxy + htpasswd
 │       ├── storage.nix    # Samba

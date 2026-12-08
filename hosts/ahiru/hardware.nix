@@ -4,9 +4,6 @@
   # Enable audio (3.5mm headphone jack)
   boot.kernelParams = [
     "snd_bcm2835.enable_headphones=1"
-    # Seagate Expansion (old disk, attached until unplugged): its UAS mode
-    # rejects SMART (SAT) passthrough.
-    "usb-storage.quirks=0bc2:231a:u"
   ];
 
   # CVE-2026-31431 ("Copy Fail") mitigation: block algif_aead until the
@@ -18,8 +15,8 @@
     install algif_aead /bin/false
   '';
 
-  # Root on the WD USB HDD, p1. By UUID, not label: the old Seagate still
-  # carries NIXOS_ROOT while it's attached.
+  # Root on the WD USB HDD, p1. By UUID, not label: the old Seagate (kept as
+  # an offline copy) also carries NIXOS_ROOT if it's ever plugged back in.
   # mkForce required to override the sd-image defaults (ahiru-base image)
   fileSystems."/" = {
     device = lib.mkForce "/dev/disk/by-uuid/e3d69c01-2dbf-4a80-916c-053884b8fead";
