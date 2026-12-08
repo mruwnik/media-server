@@ -73,12 +73,15 @@
         refreshPeriod = "24h";
       };
 
-      # Local override: LAN clients must reach media.ahiru.pl directly —
+      # Local override: LAN clients must reach the Pi directly —
       # the router masquerades hairpinned traffic as the WAN IP, which
       # defeats nginx's `allow 192.168.0.0/24` (satisfy any) on /files/.
+      # Blocky also answers every subdomain of a mapped name, so on the LAN
+      # www.ahiru.pl resolves to the Pi too.
       customDNS = {
         customTTL = "1h";
         mapping = {
+          "ahiru.pl" = "192.168.0.198";
           "media.ahiru.pl" = "192.168.0.198";
         };
       };
