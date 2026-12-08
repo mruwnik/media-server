@@ -33,6 +33,10 @@ in
     recommendedProxySettings = true;
     recommendedTlsSettings = true;
 
+    # A second error log, next to stderr (the journal, which log-review reads):
+    # CrowdSec tails this file for failed basic-auth logins and limit_req hits.
+    appendConfig = "error_log /var/log/nginx/error.log;";
+
     # Password guessing on the MCP login form: only POSTs count (an empty key
     # is not limited), so loading the page never trips it.
     appendHttpConfig = ''

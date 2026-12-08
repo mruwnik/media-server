@@ -48,4 +48,25 @@ else
     else fail "service executed a program" "$execs"; fi
 fi
 
+# crowdsec parses attacker-written lines, so it gets nginx's logs by ACL and
+# not group nginx, which would also open the TLS keys.
+if ! sudo -n true 2>/dev/null; then
+    skip "crowdsec file access" "needs passwordless sudo"
+else
+    unreadable=$(sudo -n -u crowdsec sh -c 'for f in /var/log/nginx/access.log /var/log/nginx/error.log; do test -r "$f" || echo "$f"; done' | paste -sd ' ' -)
+    if [ -z "$unreadable" ]; then pass "crowdsec can read the nginx logs"
+    else fail "crowdsec cannot read nginx logs (bans stop)" "$unreadable"; fi
+
+    keys=$(sudo -n -u crowdsec sh -c 'for k in /var/lib/acme/*/key.pem; do test -r "$k" && echo "$k"; done' | paste -sd ' ' -)
+    if [ -z "$keys" ]; then pass "crowdsec cannot read TLS keys"
+    else fail "crowdsec can read TLS keys" "$keys"; fi
+
+    # Local parsers/scenarios are links named after their store hash; one left
+    # from an older generation can shadow the current file of the same item.
+    stale=$(sudo -n find /etc/crowdsec -type l -lname '/nix/store/*' \
+        | while read -r l; do grep -qF "'$l'" /etc/tmpfiles.d/10-crowdsec.conf || echo "$l"; done | paste -sd ' ' -)
+    if [ -z "$stale" ]; then pass "no stale crowdsec local config"
+    else fail "stale crowdsec parser/scenario links" "$stale"; fi
+fi
+
 finish

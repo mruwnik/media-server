@@ -32,7 +32,8 @@ tests/
     wan.sh          ahiru.pl/media/git A records == the Pi's egress IP (stale DNS after an
                     ISP IP change). Pi-only
     security.sh     compromise tripwires (outbound from service users, blocked
-                    rtorrent destinations, execs by services via auditd)
+                    rtorrent destinations, execs by services via auditd) and
+                    crowdsec's file access + stale local config
     log-review.sh   daily: Claude reads yesterday's log-review digest (key in
                     /etc/anthropic-api-key; SKIPs without it). Not hourly: paid call
   diagnostics.sh    runs every checks/*.sh, aggregates, prints OVERALL verdict
