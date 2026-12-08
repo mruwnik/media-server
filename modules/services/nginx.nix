@@ -70,6 +70,17 @@ in
       locations."/".return = "444";
     };
 
+    # www.ahiru.pl -> the blog. HTTP goes to https://www first, so the browser
+    # sees the HSTS header for this name before leaving it.
+    virtualHosts."www.ahiru.pl" = {
+      enableACME = true;
+      forceSSL = true;
+      globalRedirect = "ahiru.pl";
+      extraConfig = ''
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+      '';
+    };
+
     # ahiru.pl - Hugo static blog
     virtualHosts."ahiru.pl" = {
       enableACME = true;
@@ -88,8 +99,8 @@ in
         error_page 404 /404.html;
         disable_symlinks on from=$document_root;
         # Server-level, so it only holds while no location has an add_header of
-        # its own. No includeSubDomains: www.ahiru.pl is a separate box without TLS.
-        add_header Strict-Transport-Security "max-age=31536000" always;
+        # its own. includeSubDomains: every ahiru.pl name served anywhere is HTTPS.
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
       '';
 
       # Local MCP server - /mcp (manages its own auth)
