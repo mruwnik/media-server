@@ -91,9 +91,9 @@ in
       set -euo pipefail
       if [ ! -d /var/lib/mcp/repo/.git ]; then
         echo "Cloning raspberry-mcp repository..."
-        git clone --no-checkout https://github.com/mruwnik/raspberry-mcp.git /var/lib/mcp/repo
+        git clone --no-checkout --no-tags https://github.com/mruwnik/raspberry-mcp.git /var/lib/mcp/repo
         cd /var/lib/mcp/repo
-        REMOTE=$(git rev-parse origin/master)
+        REMOTE=$(git rev-parse refs/remotes/origin/master)
         if ! ${verifyCommit} "$REMOTE"; then
           echo "REFUSED: $REMOTE is not signed by a key in /etc/git/allowed_signers"
           exit 1
@@ -102,8 +102,8 @@ in
       else
         echo "Updating raspberry-mcp repository..."
         cd /var/lib/mcp/repo
-        git fetch origin
-        REMOTE=$(git rev-parse origin/master)
+        git fetch --no-tags origin
+        REMOTE=$(git rev-parse refs/remotes/origin/master)
         # Unsigned or not a fast-forward (an old signed commit replayed):
         # keep running the current checkout; mcp-update alerts.
         if ${verifyCommit} "$REMOTE" && git merge-base --is-ancestor HEAD "$REMOTE"; then
@@ -141,9 +141,9 @@ in
       if [ -d "$REPO_DIR/.git" ]; then
         cd "$REPO_DIR"
         # Run git commands as mcp user (owns the repo)
-        runuser -u mcp -- git fetch origin
+        runuser -u mcp -- git fetch --no-tags origin
         LOCAL=$(runuser -u mcp -- git rev-parse HEAD)
-        REMOTE=$(runuser -u mcp -- git rev-parse origin/master)
+        REMOTE=$(runuser -u mcp -- git rev-parse refs/remotes/origin/master)
 
         if [ "$LOCAL" != "$REMOTE" ]; then
           if ! runuser -u mcp -- ${verifyCommit} "$REMOTE"; then

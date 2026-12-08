@@ -17,6 +17,8 @@
   # A cache miss that compiles in parallel exhausts 4GB RAM and hangs the Pi.
   nix.settings.max-jobs = 1;
   nix.settings.cores = 2;
+  # The daemon builds outside every unit's sandbox and exec/egress tripwires.
+  nix.settings.allowed-users = [ "root" "@wheel" ];
 
   time.timeZone = "Europe/Warsaw";
 
@@ -31,12 +33,24 @@
 
   services.openssh = {
     enable = true;
+    # Keys come from nix only (/etc/ssh/authorized_keys.d): a service that can
+    # write its own home must not be able to grant itself a login, and a
+    # nologin shell does not stop `ssh -N -L`.
+    authorizedKeysInHomedir = false;
     settings = {
       PasswordAuthentication = false;
       # Otherwise PAM still offers password prompts to brute-forcers.
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
+      AllowUsers = [ config.ahiru.primaryUser.name "git" ];
+      AllowTcpForwarding = "no";
+      AllowStreamLocalForwarding = "no";
     };
+    extraConfig = ''
+      Match User ${config.ahiru.primaryUser.name}
+        AllowTcpForwarding yes
+        AllowStreamLocalForwarding yes
+    '';
     # Post-quantum hybrid host key alongside the classic ones; clients that
     # don't know the type just use ed25519.
     hostKeys = [

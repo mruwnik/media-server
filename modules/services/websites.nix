@@ -90,11 +90,11 @@ in
       fi
       git config --unset core.sshCommand || true
       git remote set-url origin ${blogRepo}
-      git fetch origin
+      git fetch --no-tags origin
       if git show-ref --verify --quiet refs/remotes/origin/main; then
-        REMOTE=$(git rev-parse origin/main)
+        REMOTE=$(git rev-parse refs/remotes/origin/main)
       else
-        REMOTE=$(git rev-parse origin/master)
+        REMOTE=$(git rev-parse refs/remotes/origin/master)
       fi
       if [ "$(git rev-parse HEAD)" != "$REMOTE" ]; then
         git reset --hard "$REMOTE"

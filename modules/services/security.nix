@@ -11,6 +11,13 @@ let
   # Services whose every exec is alerted on by tests/checks/security.sh.
   execWatchedUsers = [ "torrents" "nginx" "mpd" "radicale" ];
   forEachUser = users: f: lib.concatLines (lib.imap1 f users);
+  # The module links each local parser/scenario under its store-hash name and
+  # never removes the old link. CrowdSec keeps one file per item name (the last
+  # in sort order), so an outdated whitelist stayed live after every edit.
+  crowdsecRelink = pkgs.writeShellScript "crowdsec-relink-local-config" ''
+    ${pkgs.findutils}/bin/find /etc/crowdsec -type l -lname '/nix/store/*' -delete
+    ${pkgs.systemd}/bin/systemd-tmpfiles --create --prefix=/etc/crowdsec
+  '';
 in
 {
   networking.firewall.extraCommands = ''
@@ -81,6 +88,13 @@ in
   # chown/chmod, Flood's df every 10s), so it is excluded for rtorrent's uid;
   # its start-up `sh -c` calls are filtered by argv in tests/checks/security.sh.
   security.auditd.enable = true;
+  # ~13 MB a day. Unrotated it was one 400 MB file that the hourly check's
+  # ausearch read end to end.
+  security.auditd.settings = {
+    max_log_file = 50;
+    max_log_file_action = "rotate";
+    num_logs = 6;
+  };
   security.audit = {
     enable = true;
     rules = [
@@ -104,14 +118,38 @@ in
         { source = "journalctl"; journalctl_filter = [ "_SYSTEMD_UNIT=sshd.service" ]; labels.type = "syslog"; }
         { source = "file"; filenames = [ "/var/log/nginx/access.log" "/var/log/nginx/error.log" ]; labels.type = "nginx"; }
       ];
-      # LAN is already covered by the hub's crowdsecurity/whitelists.
+      # The rest of the LAN stays bannable: the hub's crowdsecurity/whitelists
+      # (all private ranges) is not installed.
       parsers.s02Enrich = [{
         name = "ahiru/whitelists";
-        description = "Own static WAN IP (LAN clients hairpinning via the router) and the Claude.ai MCP connector";
+        description = "Own static WAN IP (LAN clients hairpinning via the router), the laptop's reserved LAN IP and the Claude.ai MCP connector";
         whitelist = {
           reason = "own traffic";
-          ip = [ "195.22.98.199" ];
+          ip = [ "195.22.98.199" "192.168.0.105" ];
           cidr = [ "160.79.104.0/21" ];
+        };
+      }];
+      # The hub's http-generic-bf leaks one failure per 10s, so a patient
+      # guesser never fills it. Radicale checks passwords itself, so its
+      # failures only show as access-log 401s; the ones without a username are
+      # every DAV client's first, unauthenticated request.
+      scenarios = [{
+        type = "leaky";
+        name = "ahiru/http-auth-slow-bf";
+        description = "Slow basic-auth guessing against nginx or Radicale";
+        filter = "evt.Meta.service == 'http' && (evt.Meta.sub_type == 'auth_fail' || (evt.Meta.log_type == 'http_access-log' && evt.Meta.http_status == '401' && evt.Meta.http_path startsWith '/radicale/' && evt.Parsed.remote_user not in ['', '-']))";
+        groupby = "evt.Meta.source_ip";
+        capacity = 10;
+        leakspeed = "5m";
+        blackhole = "5m";
+        labels = {
+          confidence = 3;
+          spoofable = 0;
+          classification = [ "attack.T1110" ];
+          behavior = "http:bruteforce";
+          label = "HTTP slow bruteforce";
+          service = "http";
+          remediation = true;
         };
       }];
       profiles = [{
@@ -135,7 +173,14 @@ in
     PrivateUsers = lib.mkForce false;
     # Every start runs `cscli hub update`, which fails if blocky isn't up yet.
     Restart = "on-failure";
+    # "-": a failed relink must not keep crowdsec down; the hourly check
+    # reports leftover links.
+    ExecStartPre = lib.mkAfter [ "-+${crowdsecRelink}" ];
   };
+  # Local parsers and scenarios reach the unit only through tmpfiles links, so
+  # editing them would not restart it.
+  systemd.services.crowdsec.restartTriggers =
+    [ (builtins.hashString "sha256" (builtins.toJSON config.services.crowdsec.localConfig)) ];
   # go-re2 runs on wazero's interpreter here: compiling the grok patterns takes
   # >15 min of CPU instead of ~5s with Go's regexp.
   systemd.services.crowdsec.environment = {
@@ -146,7 +191,15 @@ in
     GOGC = "50";
     GOMEMLIMIT = "150MiB";
   };
-  users.users.crowdsec.extraGroups = [ "nginx" ];
+  # Only nginx's logs: group nginx would also open the TLS keys (acme:nginx
+  # 0640) to a daemon that parses attacker-written lines. The default ACL
+  # covers files created after a rotation. An activation script, so it is in
+  # place before crowdsec restarts without the group.
+  system.activationScripts.crowdsecNginxLogs = lib.stringAfter [ "users" ] ''
+    install -d -o nginx -g nginx -m 0750 /var/log/nginx
+    ${pkgs.acl}/bin/setfacl -R -m u:crowdsec:rX /var/log/nginx
+    ${pkgs.acl}/bin/setfacl -d -m u:crowdsec:r /var/log/nginx
+  '';
   # The module's setup runs `cscli machines add` before `capi register`, and the
   # former refuses to start without the CAPI credentials file.
   systemd.tmpfiles.rules = [

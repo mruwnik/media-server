@@ -39,10 +39,11 @@
         { upstream = "8.8.8.8"; }
       ];
 
-      # Listen on all interfaces for LAN clients
+      # DNS on all interfaces for LAN clients. The API has no auth (it can
+      # switch blocking off), so it stays on loopback.
       ports = {
         dns = 53;
-        http = 4000;  # API/metrics
+        http = "127.0.0.1:4000";
       };
 
       # Ad-blocking lists

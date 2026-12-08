@@ -28,8 +28,13 @@ in
 
         # Security
         "security" = "user";
-        "map to guest" = "bad user";
+        "map to guest" = "never";
         "guest account" = "nobody";
+        # No null-session listing of shares and accounts.
+        "restrict anonymous" = "2";
+        # Unsigned sessions can be relayed or altered by any LAN device.
+        "server signing" = "mandatory";
+        "server min protocol" = "SMB3";
 
         # Performance
         "socket options" = "TCP_NODELAY IPTOS_LOWDELAY";

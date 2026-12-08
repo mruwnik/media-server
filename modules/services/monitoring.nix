@@ -56,6 +56,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "root";
+      # Runs take about a minute. A check blocked on a stalled disk would
+      # otherwise leave the unit activating, and the timer never fires again.
+      TimeoutStartSec = "10min";
     };
 
     # Run a subset of the battery. Each check writes failure lines to stdout
@@ -99,6 +102,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "root";
+      TimeoutStartSec = "10min";
     };
     script = ''
       set -u

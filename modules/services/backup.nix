@@ -121,6 +121,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "filen";
+      # A run uploads whole files and the longest so far took 1h10; a kill
+      # mid-upload restarts that file, so stay far above any real one.
+      TimeoutStartSec = "12h";
       Group = "filen";
       StateDirectory = "filen-backup";
       StateDirectoryMode = "0700";

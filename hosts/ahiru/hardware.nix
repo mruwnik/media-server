@@ -67,11 +67,18 @@
   # When the USB disk stalls, tasks pile up in uninterruptible sleep (D-state)
   # and the box wedges with no trace. Lower the hung-task warning threshold and
   # never stop warning, so a stalled task dumps its kernel stack into the
-  # now-persistent journal. Warn-only: hung_task_panic stays 0 (no auto-reboot).
+  # now-persistent journal. Warn-only: hung_task_panic stays 0, so a stalled
+  # disk alone does not reboot the box.
   boot.kernel.sysctl = {
     "kernel.hung_task_timeout_secs" = 60;
     "kernel.hung_task_warnings" = -1;
+    # A panicked headless box otherwise sits dead until someone power-cycles it.
+    "kernel.panic" = 10;
   };
+
+  # A wedged box (kernel hang, or PID 1 stalled) resets itself instead of
+  # staying silent until someone notices. 15s is the bcm2835 watchdog's limit.
+  systemd.settings.Manager.RuntimeWatchdogSec = "15s";
 
   # The USB HDD (bridge queue depth 1) is saturated by rtorrent's random seed
   # reads. With the default nr_requests=2 every extra request blocks in

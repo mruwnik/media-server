@@ -57,6 +57,11 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "root";
+      # Normal runs take minutes. A cache miss that compiles here has hung the
+      # Pi for 10h; the switch itself runs in its own unit and survives this.
+      TimeoutStartSec = "3h";
+      # mpd shares the real /tmp and could pre-create this job's files there.
+      PrivateTmp = true;
     };
 
     script = ''
@@ -64,7 +69,7 @@ in
 
       CONFIG="/etc/update-notify-config"
       NIXOS_DIR="/home/${primaryUser}/nixos"
-      LOG_FILE="/tmp/nixos-rebuild-$$.log"
+      LOG_FILE=$(mktemp)
 
       # Allow root to access user-owned git repo
       git config --global --get-all safe.directory | grep -qxF "$NIXOS_DIR" \
@@ -92,12 +97,14 @@ in
 
       # As the owner, so root doesn't leave a root-owned .git/config behind.
       runuser -u ${primaryUser} -- git remote set-url origin https://github.com/mruwnik/media-server.git
-      git fetch origin
+      git fetch --no-tags origin
 
       # Get current and remote commits
       LOCAL=$(git rev-parse HEAD)
 
-      REMOTE_BRANCH="origin/master"
+      # The full ref: a pushed tag named origin/master would shadow the short
+      # name and pin REMOTE to an old commit with no error.
+      REMOTE_BRANCH="refs/remotes/origin/master"
       REMOTE=$(git rev-parse "$REMOTE_BRANCH")
 
       # Check for config repo updates
@@ -160,18 +167,19 @@ in
       # quiet days can be filtered by a mail rule if desired.
 
       WORK=$(mktemp -d)
-      trap 'rm -rf "$WORK" "$LOG_FILE" /tmp/flake.lock.before' EXIT
+      LOCK_BEFORE=$(mktemp)
+      trap 'rm -rf "$WORK" "$LOG_FILE" "$LOCK_BEFORE"' EXIT
 
       # Materialize the flake into a working dir so we never mutate
       # the live one. git archive captures tracked state; we then
       # overlay the live flake.lock (which may be ahead of HEAD).
       git archive HEAD | tar -x -C "$WORK"
       cp flake.lock "$WORK/flake.lock"
-      cp "$WORK/flake.lock" /tmp/flake.lock.before
+      cp "$WORK/flake.lock" "$LOCK_BEFORE"
 
       echo "Refreshing flake inputs in $WORK..."
       if (cd "$WORK" && nix flake update --refresh) 2>&1 | tee -a "$LOG_FILE"; then
-        BODY=$(analyze-flake-update /tmp/flake.lock.before "$WORK/flake.lock" "$WORK" 2>&1 || echo "Analyzer failed; see service journal.")
+        BODY=$(analyze-flake-update "$LOCK_BEFORE" "$WORK/flake.lock" "$WORK" 2>&1 || echo "Analyzer failed; see service journal.")
         SUBJECT=$(printf '%s\n' "$BODY" | head -n1)
         REST=$(printf '%s\n' "$BODY" | tail -n +2)
         {
@@ -198,8 +206,6 @@ in
           echo "Sent from ahiru.pl update checker"
         } | msmtp -t
       fi
-
-      rm -f /tmp/flake.lock.before
 
       if [ "$CONFIG_UPDATED" = "failed" ]; then
         exit 1
