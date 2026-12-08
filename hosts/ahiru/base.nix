@@ -17,6 +17,8 @@
   # A cache miss that compiles in parallel exhausts 4GB RAM and hangs the Pi.
   nix.settings.max-jobs = 1;
   nix.settings.cores = 2;
+  # The daemon builds outside every unit's sandbox and exec/egress tripwires.
+  nix.settings.allowed-users = [ "root" "@wheel" ];
 
   time.timeZone = "Europe/Warsaw";
 
