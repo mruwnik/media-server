@@ -225,6 +225,9 @@ in
       ExecStart = "${pkgs.uv}/bin/uv run local-mcp";
       Restart = "always";
       RestartSec = "10";
+      # uvicorn waits for streaming MCP connections to drain, which never
+      # happens on its own; cut the stop short instead of the 90s default.
+      TimeoutStopSec = "15";
     } // hardening // {
       # /var/lib/mcp: repo checkout + uv venv/cache (HOME). Unsorted: anime
       # downloads + rtorrent .watch drops. htpasswd + MPD are read/socket only.
