@@ -8,7 +8,6 @@ NixOS configuration for **ahiru** - a Raspberry Pi 4 home server running at [ahi
 |---------|------|-------------|
 | **nginx** | 80, 443 | Reverse proxy with Let's Encrypt |
 | **Samba** | 445 | Windows file sharing |
-| **NFS** | 2049 | Network filesystem for LAN |
 | **rtorrent** | 50000 | Torrent client |
 | **Flood** | 3000 | Torrent web UI (`media.ahiru.pl/torrents`) |
 | **Calibre-web** | 8083 | Ebook library (`media.ahiru.pl/books`) |
@@ -32,11 +31,10 @@ NixOS configuration for **ahiru** - a Raspberry Pi 4 home server running at [ahi
 │   ├── common/
 │   │   ├── networking.nix # Firewall, DNS
 │   │   ├── users.nix      # User accounts + SSH key gen
-│   │   ├── security.nix   # Hardening
-│   │   └── first-boot-install.nix  # HDD migration
+│   │   └── security.nix   # Hardening
 │   └── services/
 │       ├── nginx.nix      # Reverse proxy + htpasswd
-│       ├── storage.nix    # Samba + NFS
+│       ├── storage.nix    # Samba
 │       ├── torrent.nix    # rtorrent + Flood
 │       ├── media.nix      # Calibre, MPD, myMPD
 │       ├── calendar.nix   # Radicale

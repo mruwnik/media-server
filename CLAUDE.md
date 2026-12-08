@@ -88,8 +88,8 @@ are committed ssh wrappers; `fullfetch` is intentionally script-only.)
 
 `tests/` is a bash health battery (`./tests/diagnostics.sh`, per-component
 `tests/checks/*.sh`); an hourly monitor (`monitoring.nix`) runs a subset and
-notifies on failures. Restarting `mcp` causes a ~90s outage (uvicorn waits for
-streaming connections to drain) which can trip the mcp health checks.
+notifies on failures. Restarting `mcp` takes up to ~15s (`TimeoutStopSec`:
+uvicorn waits for streaming connections to drain, so systemd kills it).
 
 ## Code style
 

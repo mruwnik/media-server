@@ -7,7 +7,7 @@ from log_review import (
     render_fanout, render_logins, render_nginx, render_traffic, triage,
 )
 
-WAN = "194.181.243.144"
+WAN = "195.22.98.199"
 
 
 @pytest.mark.parametrize(
