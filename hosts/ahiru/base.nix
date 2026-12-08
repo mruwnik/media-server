@@ -13,18 +13,6 @@
 
   nixpkgs.config.allowUnfree = true;
 
-  # Relax calibre-web's `requests<2.33.0` upper bound: nixpkgs ships 2.33.1
-  # and the runtime check otherwise fails the build.
-  nixpkgs.overlays = [
-    (final: prev: {
-      calibre-web = prev.calibre-web.overrideAttrs (old: {
-        pythonRelaxDeps = (old.pythonRelaxDeps or []) ++ [ "requests" ];
-      });
-      # Password lives in /etc/msmtprc; dropping keyring keeps libsecret/gjs (compiled on every bump) off the Pi.
-      msmtp = prev.msmtp.override { withKeyring = false; };
-    })
-  ];
-
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   # A cache miss that compiles in parallel exhausts 4GB RAM and hangs the Pi.
   nix.settings.max-jobs = 1;
