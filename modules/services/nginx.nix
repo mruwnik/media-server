@@ -269,6 +269,10 @@ in
         '';
       };
 
+      # Radicale's management UI: DAV clients never use it, and it is the
+      # one proxied app page with no nginx auth in front.
+      locations."/radicale/.web".return = "404";
+
       # Flood torrent UI - /torrents
       locations."/torrents" = {
         return = "301 /torrents/";
