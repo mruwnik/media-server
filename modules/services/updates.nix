@@ -1,6 +1,16 @@
-{ config, pkgs, ... }:
+{ config, inputs, lib, pkgs, ... }:
 
 let
+  # Unmodified channel builds, so they and their libraries (nginx's openssl)
+  # come straight from cache.nixos.org and nothing that depends on the pin's
+  # libraries is rebuilt. Only while the channel is ahead of nvmd's pin: a
+  # forgotten nixpkgs-sec bump must not downgrade anything.
+  secPkgs = inputs.nixpkgs-sec.legacyPackages.${pkgs.stdenv.hostPlatform.system};
+  channelAhead = inputs.nixpkgs-sec.lastModified > inputs.nixpkgs.lastModified;
+  # Exposed but left on the pin, because replacing them would compile here.
+  # The heartbeat mails the ones the channel has moved past.
+  watched = [ "openssl" "python3" "crowdsec" "radicale" "calibre-web" "curl" "glibc" "systemd" "samba" ];
+
   primaryUser = config.ahiru.primaryUser.name;
   # Closure-aware analyzer: given the old and new flake.lock and a working
   # directory holding the updated flake, emits an email body to stdout.
@@ -10,6 +20,12 @@ let
   } (builtins.readFile ./analyze_flake_update.py);
 in
 {
+  services.nginx.package = lib.mkIf channelAhead secPkgs.nginx;
+  programs.ssh.package = lib.mkIf channelAhead secPkgs.openssh;
+
+  system.build.channelLag = lib.filterAttrs (_: v: lib.versionOlder v.pinned v.channel)
+    (lib.genAttrs watched (name: { pinned = pkgs.${name}.version; channel = secPkgs.${name}.version; }));
+
   # ============================================================
   # Auto-Update Service - Pulls config changes and rebuilds
   # ============================================================
