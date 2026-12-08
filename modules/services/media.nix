@@ -24,6 +24,21 @@ in
   # MPD HTTP stream: LAN only, it has no auth.
   networking.firewall.extraCommands = ''
     iptables -A nixos-fw -s 192.168.0.0/24 -p tcp --dport 8030 -j nixos-fw-accept
+
+    # calibre-web takes X-Remote-User on trust, so of the local users only
+    # nginx may reach it, plus the health check (root, or ${primaryUser} by hand).
+    iptables -D OUTPUT -o lo -p tcp --dport 8083 --syn -j calibre-web 2>/dev/null || true
+    iptables -F calibre-web 2>/dev/null || iptables -N calibre-web
+    for u in nginx root ${primaryUser}; do
+      iptables -A calibre-web -m owner --uid-owner "$u" -j RETURN
+    done
+    iptables -A calibre-web -j REJECT
+    # Only the SYN: later packets can outlive the socket the owner match needs.
+    iptables -A OUTPUT -o lo -p tcp --dport 8083 --syn -j calibre-web
+  '';
+
+  networking.firewall.extraStopCommands = ''
+    iptables -D OUTPUT -o lo -p tcp --dport 8083 --syn -j calibre-web 2>/dev/null || true
   '';
 
   # ============================================================

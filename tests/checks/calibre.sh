@@ -50,4 +50,16 @@ else
     skip "calibre write access" "needs passwordless sudo"
 fi
 
+# calibre-web takes X-Remote-User on trust; the firewall is what stops other
+# local users from sending it.
+if sudo -n true 2>/dev/null; then
+    if sudo -n -u nobody "$(command -v curl)" -s -o /dev/null --max-time 5 http://127.0.0.1:8083/; then
+        fail "calibre-web answers local users other than nginx" "see the calibre-web chain in media.nix"
+    else
+        pass "calibre-web refuses other local users"
+    fi
+else
+    skip "calibre-web local access" "needs passwordless sudo"
+fi
+
 finish
