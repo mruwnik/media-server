@@ -93,8 +93,8 @@ fi
 # the uploader get in. rumun stands for group `users`, nobody for everyone else.
 if sudo -n true 2>/dev/null; then
     for u in nobody rumun mcp calibre; do
-        open=$(sudo -n -u "$u" sh -c 'for d; do [ -x "$d" ] && echo "$d"; done' sh \
-            /media/data/backups/*/ /media/data/git-mirrors 2>/dev/null | paste -sd ' ' -)
+        open=$(for d in /media/data/backups/*/ /media/data/git-mirrors; do
+            can "$u" -x "$d" && echo "$d"; done | paste -sd ' ' -)
         if [ -z "$open" ]; then pass "$u is kept out of the backups"
         else fail "$u can enter backups" "$open"; fi
     done

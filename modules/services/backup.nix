@@ -235,7 +235,7 @@ in
       done
       archive calendar --exclude=.Radicale.cache --exclude=.Radicale.lock media/data/calendar
       archive mpd --exclude=mpd.db --exclude=state var/lib/mpd
-      archive mcp --exclude=.venv --exclude=.cache var/lib/mcp
+      archive mcp var/lib/mcp/state
       archive mympd --exclude=cover var/lib/private/mympd
       archive calibre-web var/lib/calibre-web
       archive flood var/lib/flood

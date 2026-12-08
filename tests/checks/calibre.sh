@@ -41,13 +41,19 @@ fi
 
 # Write access — calibre-web must edit metadata/covers and accept uploads.
 if sudo -n true 2>/dev/null; then
-    if sudo -n -u calibre sh -c "test -w '$BOOKS_DB' && test -w /media/data/Books" 2>/dev/null; then
+    if can calibre -w "$BOOKS_DB" && can calibre -w /media/data/Books; then
         pass "calibre can write the library (db + dir)"
     else
         fail "calibre cannot write the library" "check the u:calibre ACL + its mask (getfacl)"
     fi
+    # The library is shared read-only; only calibre and dan curate it.
+    writers=$(for u in nadia rumun nobody; do
+        { can "$u" -w "$BOOKS_DB" || can "$u" -w /media/data/Books; } && echo "$u"
+    done | paste -sd ' ' -)
+    if [ -z "$writers" ]; then pass "other accounts cannot write the library"
+    else fail "library writable by other accounts" "$writers (see calibreAcl in media.nix)"; fi
 else
-    skip "calibre write access" "needs passwordless sudo"
+    skip "library write access" "needs passwordless sudo"
 fi
 
 # calibre-web takes X-Remote-User on trust; the firewall is what stops other

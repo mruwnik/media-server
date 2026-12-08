@@ -22,7 +22,7 @@
     enable = true;
 
     allowedTCPPorts = [
-      22    # SSH
+      22    # SSH (services.openssh.openFirewall is off: it would open 2222 too)
       80    # HTTP (certbot, redirect)
       443   # HTTPS
       # LAN services added by their modules:
@@ -32,5 +32,11 @@
     allowedUDPPorts = [
       # 137 138 - storage.nix (NetBIOS)
     ];
+
+    # sshd's second port, for LAN clients using the WAN port number.
+    extraCommands = ''
+      iptables -A nixos-fw -s 192.168.0.0/24 -p tcp --dport 2222 -j nixos-fw-accept
+      ip6tables -A nixos-fw -s fe80::/10 -p tcp --dport 2222 -j nixos-fw-accept
+    '';
   };
 }

@@ -33,6 +33,11 @@
 
   services.openssh = {
     enable = true;
+    # 2222 is what the router forwards to 22, and what clients are configured
+    # with. At home the names resolve straight to the Pi (dns.nix), so it has
+    # to answer there too; networking.nix opens 2222 to the LAN only.
+    ports = [ 22 2222 ];
+    openFirewall = false;
     # Keys come from nix only (/etc/ssh/authorized_keys.d): a service that can
     # write its own home must not be able to grant itself a login, and a
     # nologin shell does not stop `ssh -N -L`.

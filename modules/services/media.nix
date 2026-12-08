@@ -4,18 +4,29 @@ let
   primaryUser = config.ahiru.primaryUser.name;
   bookLibrary = "/media/data/Books";
 
-  # calibre-web edits metadata, regenerates covers and takes uploads. What it
-  # creates inherits the default ACL; the stamp pass covers books moved in.
+  # calibre-web edits metadata, regenerates covers and takes uploads;
+  # ${primaryUser} curates by hand and must reach what calibre created. The
+  # rest of `users`, the owning group, only reads.
+  libraryAcl = perms: "u:calibre:${perms}w,u:${primaryUser}:${perms}w,g::${perms}";
+  dirAcl = libraryAcl "rx";
+  defaultAcl = lib.concatMapStringsSep "," (e: "d:${e}") (lib.splitString "," "${dirAcl},o::rx");
+
+  # What calibre creates inherits the default ACL; the stamp pass covers books
+  # moved in. The stamp is named after the ACL, so changing it redoes the tree.
   calibreAcl = pkgs.writeShellScript "calibre-library-acl" ''
     set -euo pipefail
     export PATH=${lib.makeBinPath [ pkgs.acl pkgs.findutils pkgs.coreutils pkgs.util-linux ]}
     mountpoint -q /media/data && [ -d ${bookLibrary} ] || exit 0
     mkdir -p /var/lib/calibre-web
-    stamp=/var/lib/calibre-web/.acl-stamp
+    stamp=/var/lib/calibre-web/.acl-stamp-${builtins.substring 0 8 (builtins.hashString "sha256" defaultAcl)}
     newer=()
     [ -e "$stamp" ] && newer=(-cnewer "$stamp")
-    find ${bookLibrary} \( -type d -o -type f \) "''${newer[@]}" -exec setfacl -m u:calibre:rwX {} +
-    find ${bookLibrary} -type d "''${newer[@]}" -exec setfacl -d -m u:calibre:rwX {} +
+    # -b/-k: the tree carried g:users:rwx and stray entries for rumun,
+    # torrents and mcp; whatever else is on a file goes. o-w: some of it was
+    # world-writable.
+    find ${bookLibrary} -type f "''${newer[@]}" -exec setfacl -b -m ${libraryAcl "r"} {} +
+    find ${bookLibrary} -type d "''${newer[@]}" -exec setfacl -b -k -m ${dirAcl},${defaultAcl} {} +
+    find ${bookLibrary} \( -type d -o -type f \) "''${newer[@]}" -perm /o+w -exec chmod o-w {} +
     # After, not before: setfacl itself bumps ctime.
     touch "$stamp"
   '';
