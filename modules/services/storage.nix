@@ -2,7 +2,6 @@
 
 let
   primaryUser = config.ahiru.primaryUser.name;
-  primaryUid = config.ahiru.primaryUser.uid;
 in
 {
   # File sharing is LAN-only: the router forwards 445, and remote viewing goes
@@ -10,7 +9,6 @@ in
   # can't pile up.
   networking.firewall.extraCommands = ''
     iptables -A nixos-fw -s 192.168.0.0/24 -p tcp -m multiport --dports 139,445 -j nixos-fw-accept
-    iptables -A nixos-fw -s 192.168.0.0/24 -p tcp --dport 2049 -j nixos-fw-accept
     iptables -A nixos-fw -s 192.168.0.0/24 -p udp -m multiport --dports 137,138 -j nixos-fw-accept
     ip6tables -A nixos-fw -s fe80::/10 -p tcp -m multiport --dports 139,445 -j nixos-fw-accept
   '';
@@ -109,87 +107,7 @@ in
   # Samba user/group (set password with: sudo smbpasswd -a <username>)
   users.groups.samba-users = {};
 
-  # ============================================================
-  # NFS - Network filesystem for LAN clients
-  # ============================================================
-
-  # Bind mounts for NFS exports (NFSv4 pseudo-filesystem)
-  fileSystems."/export/Films" = {
-    device = "/media/data/Films";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-  fileSystems."/export/Anime" = {
-    device = "/media/data/Anime";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-  fileSystems."/export/Serials" = {
-    device = "/media/data/Serials";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-  fileSystems."/export/Music" = {
-    device = "/media/data/Music";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-  fileSystems."/export/Books" = {
-    device = "/media/data/Books";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-  fileSystems."/export/Unsorted" = {
-    device = "/media/data/Unsorted";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-  fileSystems."/export/${primaryUser}-backup" = {
-    device = "/media/data/backups/${primaryUser}";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-  fileSystems."/export/nadia" = {
-    device = "/media/data/backups/nadia";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-
-  services.nfs.server = {
-    enable = true;
-    exports = ''
-      # NFSv4 pseudo-filesystem root
-      /export               192.168.0.0/24(ro,fsid=0,no_subtree_check,crossmnt)
-
-      # Media - read-only
-      /export/Films         192.168.0.0/24(ro,no_subtree_check,insecure)
-      /export/Anime         192.168.0.0/24(ro,no_subtree_check,insecure)
-      /export/Serials       192.168.0.0/24(ro,no_subtree_check,insecure)
-      /export/Music         192.168.0.0/24(ro,no_subtree_check,insecure)
-      /export/Books         192.168.0.0/24(ro,no_subtree_check,insecure)
-
-      # Read-only too: no NFS client was seen (2026-12, no nfsdcld client records,
-      # no rmtab, 0 packets on 2049), and rw to the whole LAN with AUTH_SYS let
-      # any LAN device rewrite the torrent watch dir and the backups.
-      /export/Unsorted      192.168.0.0/24(ro,no_subtree_check,insecure,all_squash,anonuid=1001,anongid=1001)
-      /export/${primaryUser}-backup    192.168.0.0/24(ro,no_subtree_check,insecure,all_squash,anonuid=${toString primaryUid},anongid=${toString primaryUid})
-      /export/nadia         192.168.0.0/24(ro,no_subtree_check,insecure)
-    '';
-  };
-
-  # Create export directories and manage /media/data ownership
   systemd.tmpfiles.rules = [
-    # NFS export mount points
-    "d /export 0755 root root -"
-    "d /export/Films 0755 root root -"
-    "d /export/Anime 0755 root root -"
-    "d /export/Serials 0755 root root -"
-    "d /export/Music 0755 root root -"
-    "d /export/Books 0755 root root -"
-    "d /export/Unsorted 0775 torrents users -"
-    "d /export/${primaryUser}-backup 0755 root root -"
-    "d /export/nadia 0755 root root -"
-
     # Media directories - primaryUser:users owns most, torrents:users owns Unsorted
     # 'd' creates if missing, 'z' sets ownership on existing directories
     "d /media/data 0755 ${primaryUser} users -"
@@ -213,7 +131,8 @@ in
     "z /media/data/Unsorted 0775 torrents users -"
   ];
 
-  # Torrents user for file ownership (UID 1001 to match NFS anonuid)
+  # Torrents user for file ownership. UID 1001 is pinned: existing files on
+  # /media/data are owned by it.
   users.users.torrents = {
     isSystemUser = true;
     uid = 1001;

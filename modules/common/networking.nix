@@ -13,7 +13,7 @@
       80    # HTTP (certbot, redirect)
       443   # HTTPS
       # LAN services added by their modules:
-      # 445 139 2049 - storage.nix
+      # 445 139 - storage.nix
     ];
 
     allowedUDPPorts = [
