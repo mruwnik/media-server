@@ -34,6 +34,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "root";
+      TimeoutStartSec = "15min";
       Nice = 15;
       IOSchedulingClass = "idle";
       ProtectSystem = "strict";

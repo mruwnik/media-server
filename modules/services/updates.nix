@@ -57,6 +57,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "root";
+      # Normal runs take minutes. A cache miss that compiles here has hung the
+      # Pi for 10h; the switch itself runs in its own unit and survives this.
+      TimeoutStartSec = "3h";
       # mpd shares the real /tmp and could pre-create this job's files there.
       PrivateTmp = true;
     };
