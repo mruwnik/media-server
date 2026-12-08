@@ -2,6 +2,16 @@
 
 let
   primaryEmail = config.ahiru.primaryUser.email;
+  # Server-level, so they only hold while no location has an add_header of its
+  # own. SAMEORIGIN, not DENY: calibre-web sends SAMEORIGIN itself and two
+  # different values conflict. same-origin, not no-referrer: Flask-WTF
+  # (calibre-web) rejects HTTPS form posts that carry no Referer.
+  securityHeaders = hsts: ''
+    add_header Strict-Transport-Security "${hsts}" always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy same-origin always;
+  '';
 in
 {
   # Group for services that need to read htpasswd file
@@ -80,9 +90,7 @@ in
       enableACME = true;
       forceSSL = true;
       globalRedirect = "ahiru.pl";
-      extraConfig = ''
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-      '';
+      extraConfig = securityHeaders "max-age=31536000; includeSubDomains";
     };
 
     # ahiru.pl - Hugo static blog
@@ -102,9 +110,8 @@ in
       extraConfig = ''
         error_page 404 /404.html;
         disable_symlinks on from=$document_root;
-        # Server-level, so it only holds while no location has an add_header of
-        # its own. includeSubDomains: every ahiru.pl name served anywhere is HTTPS.
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        # includeSubDomains: every ahiru.pl name served anywhere is HTTPS.
+        ${securityHeaders "max-age=31536000; includeSubDomains"}
       '';
 
       # Local MCP server - /mcp (manages its own auth)
@@ -160,8 +167,7 @@ in
       root = "/var/www/media";
       extraConfig = ''
         limit_req zone=auth burst=200 nodelay;
-        # See ahiru.pl.
-        add_header Strict-Transport-Security "max-age=31536000" always;
+        ${securityHeaders "max-age=31536000"}
       '';
 
       # Static files
