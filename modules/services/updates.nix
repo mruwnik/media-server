@@ -2,10 +2,6 @@
 
 let
   primaryUser = config.ahiru.primaryUser.name;
-  # The fetched tree must not be able to vouch for itself: keys and the
-  # verifier both come from the running system, never from the repo.
-  verifyCommit = "git -c gpg.ssh.allowedSignersFile=/etc/git/allowed_signers -c gpg.ssh.program=${pkgs.openssh}/bin/ssh-keygen verify-commit";
-
   # Closure-aware analyzer: given the old and new flake.lock and a working
   # directory holding the updated flake, emits an email body to stdout.
   # First line is the subject (without the [ahiru] prefix).
@@ -19,6 +15,7 @@ in
   # ============================================================
   # Configure recipient in /etc/update-notify-config:
   #   notify_email: "your@email.com"
+  # Without it the deploy still runs; only the mails are skipped.
 
   # Daily timer to check for updates
   systemd.timers.nixos-update-check = {
@@ -51,6 +48,7 @@ in
       nixos-rebuild
       util-linux
       gnutar
+      yq
       analyzeFlakeUpdate
     ];
 
@@ -62,103 +60,39 @@ in
       TimeoutStartSec = "3h";
       # mpd shares the real /tmp and could pre-create this job's files there.
       PrivateTmp = true;
+      StateDirectory = "nixos-update-check";
+    };
+
+    # A switch that changes this unit would otherwise restart it halfway
+    # through the deploy that is doing the switching.
+    restartIfChanged = false;
+
+    environment = {
+      NIXOS_DIR = "/home/${primaryUser}/nixos";
+      OWNER = primaryUser;
+      ORIGIN_URL = "https://github.com/mruwnik/media-server.git";
+      # Keys and verifier both come from the running system, never from the
+      # repo: the fetched tree must not be able to vouch for itself.
+      ALLOWED_SIGNERS = "/etc/git/allowed_signers";
+      SSH_KEYGEN = "${pkgs.openssh}/bin/ssh-keygen";
+      NOTIFY_CONFIG = "/etc/update-notify-config";
     };
 
     script = ''
       set -euo pipefail
 
-      CONFIG="/etc/update-notify-config"
-      NIXOS_DIR="/home/${primaryUser}/nixos"
-      LOG_FILE=$(mktemp)
+      # Reports its own failures by mail and leaves them for the next run, so
+      # the heartbeat below runs either way.
+      ${pkgs.bash}/bin/bash ${./nixos_deploy.sh}
 
-      # Allow root to access user-owned git repo
-      git config --global --get-all safe.directory | grep -qxF "$NIXOS_DIR" \
-        || git config --global --add safe.directory "$NIXOS_DIR"
-
-      # Load config
-      if [ ! -f "$CONFIG" ]; then
-        echo "Config not found: $CONFIG - skipping update check"
-        exit 0
-      fi
-
-      NOTIFY_EMAIL=$(${pkgs.yq}/bin/yq -r '.notify_email // empty' "$CONFIG")
+      NOTIFY_EMAIL=$(yq -r '.notify_email // empty' "$NOTIFY_CONFIG" || true)
       if [ -z "$NOTIFY_EMAIL" ]; then
-        echo "No notify_email configured - skipping"
-        exit 0
-      fi
-
-      # Check if nixos repo exists
-      if [ ! -d "$NIXOS_DIR/.git" ]; then
-        echo "NixOS config not found at $NIXOS_DIR"
+        echo "No notify_email configured - skipping the heartbeat"
         exit 0
       fi
 
       cd "$NIXOS_DIR"
-
-      # As the owner, so root doesn't leave a root-owned .git/config behind.
-      runuser -u ${primaryUser} -- git remote set-url origin https://github.com/mruwnik/media-server.git
-      git fetch --no-tags origin
-
-      # Get current and remote commits
-      LOCAL=$(git rev-parse HEAD)
-
-      # The full ref: a pushed tag named origin/master would shadow the short
-      # name and pin REMOTE to an old commit with no error.
-      REMOTE_BRANCH="refs/remotes/origin/master"
-      REMOTE=$(git rev-parse "$REMOTE_BRANCH")
-
-      # Check for config repo updates
-      CONFIG_UPDATED=""
-      COMMIT_LOG=""
-      if [ "$LOCAL" != "$REMOTE" ]; then
-        COMMITS_BEHIND=$(git rev-list --count HEAD.."$REMOTE_BRANCH")
-        COMMIT_LOG=$(git log --oneline HEAD.."$REMOTE_BRANCH" | head -10)
-
-        echo "Found $COMMITS_BEHIND new commit(s) - pulling and rebuilding..."
-
-        if ! ${verifyCommit} "$REMOTE" 2>&1 | tee -a "$LOG_FILE"; then
-          echo "REFUSED: $REMOTE is not signed by a key in /etc/git/allowed_signers" | tee -a "$LOG_FILE"
-          CONFIG_UPDATED="failed"
-        # The verified commit, not whatever origin points at by now.
-        elif ! git merge --ff-only "$REMOTE" 2>&1 | tee -a "$LOG_FILE"; then
-          CONFIG_UPDATED="failed"
-        elif nixos-rebuild switch --flake .#ahiru 2>&1 | tee -a "$LOG_FILE"; then
-          echo "Rebuild successful"
-          CONFIG_UPDATED="success"
-        else
-          CONFIG_UPDATED="failed"
-          echo "Rebuild failed"
-        fi
-      fi
-
-      # Send config-update email if applicable
-      if [ -n "$CONFIG_UPDATED" ]; then
-        {
-          if [ "$CONFIG_UPDATED" = "success" ]; then
-            echo "Subject: [ahiru] NixOS config updated successfully"
-          else
-            echo "Subject: [ahiru] NixOS config update FAILED"
-          fi
-          echo "To: $NOTIFY_EMAIL"
-          echo "Content-Type: text/plain; charset=utf-8"
-          echo ""
-
-          if [ "$CONFIG_UPDATED" = "success" ]; then
-            echo "NixOS config on ahiru.pl has been updated successfully."
-          else
-            echo "NixOS config update on ahiru.pl FAILED. Manual intervention required."
-          fi
-          echo ""
-          echo "=== Applied Commits ==="
-          echo "$COMMIT_LOG"
-          echo ""
-          echo "=== Rebuild Output (last 50 lines) ==="
-          tail -50 "$LOG_FILE"
-          echo ""
-          echo "---"
-          echo "Sent from ahiru.pl auto-updater"
-        } | msmtp -t
-      fi
+      LOG_FILE=$(mktemp)
 
       # ============================================================
       # Daily flake-update heartbeat with closure-aware analysis
@@ -205,10 +139,6 @@ in
           echo "---"
           echo "Sent from ahiru.pl update checker"
         } | msmtp -t
-      fi
-
-      if [ "$CONFIG_UPDATED" = "failed" ]; then
-        exit 1
       fi
     '';
   };

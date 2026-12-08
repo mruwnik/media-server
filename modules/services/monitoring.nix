@@ -16,7 +16,7 @@ let
   # scripts) provides setuid sudo for calibre.sh's write-access drop to calibre.
   checkPath = with pkgs; [
     bash coreutils gawk gnugrep gnused systemd curl smartmontools
-    sqlite iproute2 procps libraspberrypi yq jq msmtp audit dnsutils
+    sqlite iproute2 procps libraspberrypi yq jq msmtp audit dnsutils git
   ] ++ [ config.networking.firewall.package ];
 in
 {
@@ -34,7 +34,7 @@ in
   #   conntrack_threshold: 50   # (resources.sh) Alert when conntrack table > 50% full
   #
   # Coverage lives in tests/ — services, calibre, media, mpd, torrent, backups,
-  # resources, host (disk/under-voltage) and the public surface.
+  # resources, host (disk/under-voltage), deploy and the public surface.
   #
 
   # Check every hour
@@ -73,7 +73,7 @@ in
       HC="${healthChecks}"
       # mpd's :8030 stream is a warning (never alerts); the public checks hairpin
       # through the real domains. Drop a check name here to stop monitoring it.
-      CHECKS="systemd calibre media mpd torrent backups resources host public wan security"
+      CHECKS="systemd calibre media mpd torrent backups resources host deploy public wan security"
 
       fails="$(mktemp)"
       trap 'rm -f "$fails"' EXIT

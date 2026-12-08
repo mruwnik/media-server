@@ -28,6 +28,7 @@ tests/
     backups.sh      filen-sync timer armed + last run success + recent
     resources.sh    CPU temp + memory (fail past thresholds) + load (WARN)
     host.sh         disk usage + disk SMART vs baseline + under-voltage/throttling
+    deploy.sh       running system == origin/master; fails once a commit waits > 26h
     public.sh       blog/portal/auth-gate via the real domains (DNS+TLS)  [takes -u]
     wan.sh          ahiru.pl/media/git A records == the Pi's egress IP (stale DNS after an
                     ISP IP change). Pi-only

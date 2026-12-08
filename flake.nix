@@ -23,6 +23,8 @@
         nixos-raspberrypi.nixosModules.raspberry-pi-4.base
         sops-nix.nixosModules.sops
         ./hosts/ahiru
+        # Null for a path: build, which has no commit to name.
+        { system.configurationRevision = self.rev or self.dirtyRev or null; }
       ];
     };
 
