@@ -41,8 +41,9 @@ Commands (run as `dan`; file writes need the owner):
 - `mpdbin` — alias for `mpdrate 1` on the current track; `mpdbin --list` /
   `mpdbin --restore [query]`.
 - `mpd-rating reap` — hourly `mpd-reaper.timer`: syncs stickers→tags, then bins
-  every 1-star track to `/media/data/Music.bin` (recoverable via
-  `mpd-rating restore`).
+  1-star tracks to `/media/data/Music.bin` (recoverable via `mpd-rating
+  restore`). At most 20 a run: beyond that the unit fails (health mail) and the
+  rest wait for the next run, or for `mpd-rating reap --cap N` by hand.
 
 The MCP server (`raspberry-mcp`, separate repo) exposes `mpd_rate(stars, uri)`
 which only sets the sticker (mcp can't write files); the reaper persists it to
