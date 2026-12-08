@@ -18,7 +18,7 @@ if ! [[ $egress =~ $IPV4 ]]; then
     exit
 fi
 
-for name in ahiru.pl media.ahiru.pl git.ahiru.pl; do
+for name in ahiru.pl www.ahiru.pl media.ahiru.pl git.ahiru.pl; do
     # A public resolver, not blocky: blocky maps media.ahiru.pl to the LAN IP.
     dns=$(dig +short +time=5 +tries=2 @1.1.1.1 "$name" A 2>/dev/null | tail -1)
     if ! [[ $dns =~ $IPV4 ]]; then
