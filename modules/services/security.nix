@@ -137,7 +137,13 @@ in
   };
   # go-re2 runs on wazero's interpreter here: compiling the grok patterns takes
   # >15 min of CPU instead of ~5s with Go's regexp.
-  systemd.services.crowdsec.environment.CROWDSEC_FEATURE_RE2_DISABLE_GROK_SUPPORT = "true";
+  systemd.services.crowdsec.environment = {
+    CROWDSEC_FEATURE_RE2_DISABLE_GROK_SUPPORT = "true";
+    # Live heap is ~35 MiB; Go's default GOGC=100 lets it double before
+    # collecting, and the daily hub reload briefly holds two copies (~300 MiB peak).
+    GOGC = "50";
+    GOMEMLIMIT = "150MiB";
+  };
   users.users.crowdsec.extraGroups = [ "nginx" ];
   # The module's setup runs `cscli machines add` before `capi register`, and the
   # former refuses to start without the CAPI credentials file.
