@@ -197,6 +197,11 @@ in
           if ($uri ~ "^/files/(?!$|Anime/|Films/|Serials/|Unsorted/)") {
             return 404;
           }
+          # autoindex only hides dot entries from the parent's listing;
+          # Unsorted/.session/ and .watch/ listed every torrent ever added.
+          if ($uri ~ "/\.") {
+            return 404;
+          }
 
           # Fetchable: directory listings (trailing /) or allowed media/
           # subtitle extensions, matched case-insensitively so Show.MKV
