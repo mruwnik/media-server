@@ -31,9 +31,12 @@ case "$state" in
         # ActiveEnterTimestamp here — a oneshot never cleanly enters "active",
         # so it's empty or stale mid-run.)
         started=$(systemctl show "$UNIT.service" -p ExecMainStartTimestamp --value 2>/dev/null)
-        start_s=$(date -d "$started" +%s 2>/dev/null || echo 0)
+        # Empty while ExecStartPre runs; `date -d ""` would read it as midnight.
+        start_s=$(date -d "${started:-invalid}" +%s 2>/dev/null || echo 0)
         run_min=$(( (now - start_s) / 60 ))
-        if [ "$start_s" -gt 0 ] && [ "$run_min" -gt "$MAX_AGE_MIN" ]; then
+        if [ "$start_s" -eq 0 ]; then
+            pass "backup starting"
+        elif [ "$run_min" -gt "$MAX_AGE_MIN" ]; then
             fail "backup stuck" "running ${run_min}m (> ${MAX_AGE_MIN}m)"
         else
             pass "backup in progress (${run_min}m)"
