@@ -89,6 +89,8 @@ let
       [ ! -d /run/mcp-update ] || touch /run/mcp-update/restart
       echo "deployed $want"
     fi
+    # uv makes its lock 0666; the server could flock it and stall every sync.
+    [ ! -e .venv/.lock ] || chmod 644 .venv/.lock
     exit $rc
   '';
 
