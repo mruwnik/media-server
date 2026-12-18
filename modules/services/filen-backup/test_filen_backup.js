@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { differences, accept, walk } = require("./filen_backup.js");
+const { differences, accept, walk, parseCredentials } = require("./filen_backup.js");
 
 const entry = (size, mtime) => ({ cloud: size, local: [size, mtime] });
 
@@ -96,4 +96,22 @@ test("walk skips .staging dirs anywhere, so half-written files are never seen", 
   }
   assert.deepEqual([...walk(root).files.keys()], ["/dan/repos/github/r.bundle"]);
   fs.rmSync(root, { recursive: true });
+});
+
+test.describe("parseCredentials", () => {
+  const cases = [
+    ["filen_user: a@b.c # me\nfilen_password: p#w:d\n", "p#w:d"],
+    ["filen_password: 'it''s'\nfilen_user: \"a@b.c\"\n", "it's"],
+    ['filen_user: a@b.c\nfilen_password: "q\\"x"\n', 'q"x'],
+  ];
+  for (const [yaml, password] of cases) {
+    test(JSON.stringify(yaml), () => assert.deepEqual(parseCredentials(yaml), { email: "a@b.c", password }));
+  }
+  test("missing key", () => assert.throws(() => parseCredentials("filen_user: a@b.c\n"), /filen_password/));
+  test("bad value: error names the key, never the value", () => {
+    for (const bad of ['"hunter2', '"hunter2" # c', '"hunter\\q2"', "'hunter2"]) {
+      assert.throws(() => parseCredentials(`filen_user: a@b.c\nfilen_password: ${bad}\n`),
+        (err) => /filen_password/.test(err.message) && !err.message.includes("hunter"));
+    }
+  });
 });

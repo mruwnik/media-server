@@ -56,13 +56,23 @@ let
     touch "$stamp"
   '';
 
-  # `filen-backup report` / `filen-backup accept <path> | --all` (see README).
+  # `filen-backup report | ls [cloud path] | accept <path> | --all` (see README).
   filenBackupCli = pkgs.writeShellScriptBin "filen-backup" ''
     set -euo pipefail
     [ "$(id -u)" = 0 ] || exec /run/wrappers/bin/sudo "$0" "$@"
     case "''${1:-}" in
       report)
         cat ${stateDir}/report.tsv
+        ;;
+      ls)
+        [ $# -le 2 ] || { echo "usage: filen-backup ls [cloud path, default /backups]" >&2; exit 2; }
+        shift
+        # Same credential path as filen-sync, so the password never sits in argv,
+        # env or sudo's log.
+        exec ${pkgs.systemd}/bin/systemd-run --quiet --wait --pipe --collect \
+          -p User=filen -p Group=filen -p LoadCredential=filen:/etc/filen-secrets \
+          -p Environment=HOME=${stateDir} -p WorkingDirectory=${stateDir} \
+          ${filenBackupJs} ls "$@"
         ;;
       accept)
         [ $# -eq 2 ] || { echo "usage: filen-backup accept <path under ${backupRoot}> | --all" >&2; exit 2; }
@@ -72,7 +82,7 @@ let
           | tee >(${pkgs.systemd}/bin/systemd-cat -t filen-backup-accept)
         ;;
       *)
-        echo "usage: filen-backup report | accept <path under ${backupRoot}> | --all" >&2
+        echo "usage: filen-backup report | ls [cloud path] | accept <path under ${backupRoot}> | --all" >&2
         exit 2
         ;;
     esac
@@ -89,7 +99,8 @@ in
   # ${stateDir}/report.tsv, which tests/checks/backups.sh alerts on when
   # new; `filen-backup accept` marks local changes as seen.
   # Credentials: /etc/filen-secrets (root-only; deploy-secrets.sh copies
-  # secrets/filen.yaml), handed to the unit as a systemd credential.
+  # secrets/filen.yaml), handed to the unit as a systemd credential that
+  # filen_backup.js reads itself. `filen-backup ls` lists the cloud the same way.
 
   environment.systemPackages = [ filenBackupCli ];
 
@@ -115,7 +126,6 @@ in
     wants = [ "network-online.target" ];
     unitConfig.RequiresMountsFor = "/media/data";
 
-    path = [ pkgs.util-linux ];
     environment.HOME = stateDir;
 
     serviceConfig = {
@@ -130,14 +140,7 @@ in
       WorkingDirectory = stateDir;
       LoadCredential = "filen:/etc/filen-secrets";
       ExecStartPre = "+${filenAcl}";
-      ExecStart = pkgs.writeShellScript "filen-sync" ''
-        set -euo pipefail
-        creds="$CREDENTIALS_DIRECTORY/filen"
-        FILEN_EMAIL=$(${pkgs.yq}/bin/yq -r '.filen_user' "$creds")
-        FILEN_PASSWORD=$(${pkgs.yq}/bin/yq -r '.filen_password' "$creds")
-        export FILEN_EMAIL FILEN_PASSWORD
-        flock ${stateDir}/lock ${filenBackupJs} sync ${backupRoot} /backups ${stateDir}
-      '';
+      ExecStart = "${pkgs.util-linux}/bin/flock ${stateDir}/lock ${filenBackupJs} sync ${backupRoot} /backups ${stateDir}";
 
       CapabilityBoundingSet = "";
       LockPersonality = true;

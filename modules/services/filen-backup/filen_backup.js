@@ -4,7 +4,9 @@
 // (one "kind<TAB>path" line each) for the health check to alert on.
 //
 // usage: node filen_backup.js sync <local root> <cloud root> <state dir>
-//          env: FILEN_EMAIL, FILEN_PASSWORD
+//        node filen_backup.js ls [cloud path, default /backups]
+//          Both log in with $CREDENTIALS_DIRECTORY/filen (systemd LoadCredential=,
+//          YAML with filen_user and filen_password), never argv or env.
 //        node filen_backup.js accept <local root> <state dir> <path prefix | --all>
 //          Marks the current local state of matching files as seen, so their
 //          local change/deletion stops being reported. Uploads nothing: the
@@ -99,17 +101,54 @@ const readManifest = (file) =>
   fs.existsSync(file) ? new Map(Object.entries(JSON.parse(fs.readFileSync(file, "utf8")))) : new Map();
 const writeManifest = (file, manifest) => writeAtomic(file, JSON.stringify(Object.fromEntries(manifest)));
 
-async function sync(localRoot, cloudRoot, stateDir) {
+// Just the flat `key: value` subset secrets/filen.yaml uses.
+function parseCredentials(text) {
+  const values = {};
+  for (const line of text.split("\n")) {
+    const m = line.match(/^(\w+):\s*(.*?)\s*$/);
+    if (!m) continue;
+    const [, key, raw] = m;
+    // Parse errors may quote their input, and they end up in the journal.
+    const bad = () => new Error(`credential file: can't parse ${key} (supported: plain, '...' or "..." without trailing comment)`);
+    if (raw.startsWith('"')) {
+      try {
+        values[key] = JSON.parse(raw);
+      } catch {
+        throw bad();
+      }
+    } else if (raw.startsWith("'")) {
+      if (raw.length < 2 || !raw.endsWith("'")) throw bad();
+      values[key] = raw.slice(1, -1).replaceAll("''", "'");
+    } else values[key] = raw.replace(/\s+#.*$/, "");
+  }
+  for (const key of ["filen_user", "filen_password"]) {
+    if (!values[key]) throw new Error(`credential file has no ${key}`);
+  }
+  return { email: values.filen_user, password: values.filen_password };
+}
+
+async function login(options = {}) {
   // Lazy: the pure functions below are tested without the SDK installed.
   const { FilenSDK } = require("@filen/sdk");
+  const dir = process.env.CREDENTIALS_DIRECTORY;
+  if (!dir) throw new Error("no $CREDENTIALS_DIRECTORY: run under systemd with LoadCredential=filen:...");
+  const sdk = new FilenSDK(options);
+  await sdk.login(parseCredentials(fs.readFileSync(path.join(dir, "filen"), "utf8")));
+  return sdk;
+}
+
+async function cloudTree(sdk, cloudRoot) {
+  const root = await sdk.fs().stat({ path: cloudRoot });
+  return sdk.cloud().getDirectoryTree({ uuid: root.uuid, skipCache: true });
+}
+
+async function sync(localRoot, cloudRoot, stateDir) {
   const manifestPath = path.join(stateDir, "manifest.json");
   const { files: local, symlinks } = walk(localRoot);
   const manifest = readManifest(manifestPath);
 
-  const sdk = new FilenSDK({ metadataCache: true });
-  await sdk.login({ email: process.env.FILEN_EMAIL, password: process.env.FILEN_PASSWORD });
-  const root = await sdk.fs().stat({ path: cloudRoot });
-  const tree = await sdk.cloud().getDirectoryTree({ uuid: root.uuid, skipCache: true });
+  const sdk = await login({ metadataCache: true });
+  const tree = await cloudTree(sdk, cloudRoot);
   const cloud = new Map(
     Object.entries(tree).filter(([, item]) => item.type === "file").map(([p, item]) => [p, item.size]),
   );
@@ -134,6 +173,14 @@ async function sync(localRoot, cloudRoot, stateDir) {
   console.log(`uploaded ${uploaded}, adopted ${adopt.length}, ${report.length} differences reported`);
 }
 
+async function ls(cloudRoot = "/backups") {
+  const tree = await cloudTree(await login(), cloudRoot);
+  const lines = Object.entries(tree)
+    .filter(([p]) => p && p !== "/")
+    .map(([p, item]) => (item.type === "file" ? `${p}\t${item.size}` : `${p}/`));
+  lines.sort().forEach((l) => console.log(l));
+}
+
 function acceptCmd(localRoot, stateDir, prefix) {
   const manifestPath = path.join(stateDir, "manifest.json");
   const manifest = readManifest(manifestPath);
@@ -145,9 +192,9 @@ function acceptCmd(localRoot, stateDir, prefix) {
 
 if (require.main === module) {
   const [cmd, ...args] = process.argv.slice(2);
-  const run = { sync, accept: acceptCmd }[cmd];
+  const run = { sync, ls, accept: acceptCmd }[cmd];
   if (!run) {
-    console.error("usage: filen_backup.js sync|accept ...");
+    console.error("usage: filen_backup.js sync|ls|accept ...");
     process.exit(2);
   }
   Promise.resolve(run(...args)).then(
@@ -159,4 +206,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { differences, accept, walk };
+module.exports = { differences, accept, walk, parseCredentials };

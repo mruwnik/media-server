@@ -122,6 +122,7 @@ new entry and then sends a daily reminder while any entries remain.
 
 ```bash
 filen-backup report                    # what differs, and how
+filen-backup ls [/backups/dan]         # list the cloud copy (read-only)
 filen-backup accept /dan/repos         # accept local changes/deletions under a path
 filen-backup accept --all              # accept every local change
 ```
@@ -130,6 +131,8 @@ Accepting records the current local state as seen; it uploads nothing, so the
 cloud keeps the original version. Accepts are logged to the journal
 (`journalctl -t filen-backup-accept`). Cloud-side entries (`changed-in-cloud`,
 `missing-in-cloud`, `only-in-cloud`) can't be accepted: fix them in Filen.
+`filen-backup ls` logs in with the same systemd credential as `filen-sync`;
+never pass the Filen password on a command line or in env (sudo logs both).
 
 ## Major NixOS Version Upgrades
 

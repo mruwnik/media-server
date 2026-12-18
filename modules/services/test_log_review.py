@@ -4,7 +4,7 @@ from collections import Counter
 
 from log_review import (
     Patterns, Siphon, client_bucket, fence, new_miner, parse_dns, parse_nginx,
-    render_fanout, render_logins, render_nginx, render_traffic, triage,
+    redact, render_fanout, render_logins, render_nginx, render_traffic, triage,
 )
 
 WAN = "195.22.98.199"
@@ -220,3 +220,20 @@ SYN_V6 = SYN_V4.replace("     900    54000 DROP", "     100     6000 DROP")
 def test_render_fanout(listings, prev, line, drops):
     assert render_fanout(listings, 42, prev) == (
         "\n".join(["## Outbound fan-out", "Sockets in SYN-SENT at digest time: 42", line]), drops)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        (
+            "sudo: dan : PWD=/home/dan ; USER=root ; ENV=FILEN_EMAIL=a@b.c FILEN_PASSWORD=hunter2 ; COMMAND=/bin/x",
+            "sudo: dan : PWD=/home/dan ; USER=root ; ENV=FILEN_EMAIL=a@b.c FILEN_PASSWORD=<redacted> ; COMMAND=/bin/x",
+        ),
+        ("x ENV=api_key=k1;token=t2 secret=s3", "x ENV=api_key=<redacted>;token=<redacted> secret=<redacted>"),
+        ('1.2.3.4 - - [x] "GET /a?user=u&Password=p HTTP/1.1"', '1.2.3.4 - - [x] "GET /a?user=u&Password=<redacted> HTTP/1.1"'),
+        ("USER=root COMMAND=/bin/ls", "USER=root COMMAND=/bin/ls"),
+    ],
+)
+def test_redact(line, expected):
+    assert redact(line) == expected
+    assert list(triage([("00:00:00", line)], Siphon())) == [(expected, None)]

@@ -40,6 +40,9 @@ NOISE_RE = re.compile(
 COUNTER_RE = re.compile(r"^\s*\d+\s+(\d+)\s.*/\* (in|out) (\S+) \*/", re.M)
 SINCE_RE = re.compile(r"/\* since (\d+) \*/")
 DROP_RE = re.compile(r"^\s*(\d+)\s+\d+\s+DROP\s", re.M)
+# sudo logs `VAR=value` arguments verbatim; keep such secrets out of the miner
+# state, the digest and the LLM reading it.
+SECRET_RE = re.compile(r"\b(\w*(?:pass|secret|token|key)\w*)=[^\s;]+", re.I)
 MASKS = [
     # Song titles, URIs etc. would otherwise make every line its own "new" pattern.
     (r'"[^"]*"', "STR"),
@@ -78,6 +81,10 @@ def parse_dns(line):
     if len(f) < 6:
         return None
     return {"client": f[1], "reason": f[4], "name": f[5]}
+
+
+def redact(line):
+    return SECRET_RE.sub(r"\1=<redacted>", line)
 
 
 def clean(line):
@@ -201,6 +208,7 @@ class Siphon:
 def triage(entries, siphon):
     """Pass journal lines on to Drain, setting aside what gets a section of its own."""
     for ts, text in entries:
+        text = redact(text)
         if LOGIN_RE.match(text):
             siphon.logins.append(text)
         if m := FAILED_RE.match(text):
@@ -287,7 +295,7 @@ def nginx_entries(day, log_dir):
         with path.open(errors="replace") as f:
             for line in f:
                 if f"[{stamp}:" in line:
-                    yield line.rstrip("\n")
+                    yield redact(line.rstrip("\n"))
 
 
 def render_nginx(lines, wan_ip, state_path):
