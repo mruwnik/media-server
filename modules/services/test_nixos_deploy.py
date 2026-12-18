@@ -13,7 +13,7 @@ STUBS = {
     "nix": 'echo "nix $*" >>"$STUB/calls"; cat "$STUB/plan" >&2',
     "nixos-rebuild": 'echo "nixos-rebuild $*" >>"$STUB/calls"; exit "$(cat "$STUB/rebuild-rc")"',
     "msmtp": '{ cat; echo "--END--"; } >>"$STUB/mail"',
-    "runuser": 'shift 3; exec "$@"',
+    "runuser": 'echo "runuser $*" >>"$STUB/calls"; shift 3; exec "$@"',
     "yq": "echo owner@example.com",
     "analyze-flake-update": f'exec python3 {SCRIPT.with_name("analyze_flake_update.py")} "$@"',
 }
@@ -108,6 +108,8 @@ def test_switches_to_the_verified_commit_then_advances_the_checkout(box):
         f"nixos-rebuild switch --flake git+file://{box.checkout}?rev={new}#ahiru"
     ]
     assert box.head() == new
+    # Root writing into the owner's .git leaves objects the owner can't replace.
+    assert "runuser -u dan -- git fetch --no-tags origin" in box.calls("runuser")
     assert ["successfully" in m for m in box.mails()] == [True]
 
 

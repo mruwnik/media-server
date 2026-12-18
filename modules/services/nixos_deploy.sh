@@ -9,9 +9,10 @@ cd "$NIXOS_DIR"
 git config --global --get-all safe.directory | grep -qxF "$NIXOS_DIR" \
   || git config --global --add safe.directory "$NIXOS_DIR"
 
-# As the owner, so root doesn't leave a root-owned .git/config behind.
+# As the owner: root-owned files in .git (config, fetched objects) lock the
+# owner out of their own checkout.
 runuser -u "$OWNER" -- git remote set-url origin "$ORIGIN_URL"
-git fetch --no-tags origin
+runuser -u "$OWNER" -- git fetch --no-tags origin
 
 LOCAL=$(git rev-parse HEAD)
 # The full ref: a pushed tag named origin/master would shadow the short name
