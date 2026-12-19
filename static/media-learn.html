@@ -28,7 +28,7 @@
     font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line);
     border-radius: 8px; padding: 6px 10px;
   }
-  input { width: 9em; }
+  select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
   button { cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   #status { font-size: 13px; color: var(--muted); min-height: 1.4em; }
@@ -39,6 +39,7 @@
     padding: 10px 12px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; cursor: pointer;
   }
   li.hard { background: var(--hard); border-color: var(--accent); }
+  li.current { outline: 2px solid var(--accent); outline-offset: 2px; }
   .front { font-size: 22px; font-weight: 600; }
   .reading { color: var(--muted); font-size: 14px; margin-left: 6px; font-weight: 400; }
   .back { grid-column: 1; }
@@ -46,17 +47,19 @@
   .meta { grid-column: 2; grid-row: 1 / span 3; text-align: right; font-size: 12px; color: var(--muted); }
   .chips { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; margin-bottom: 4px; }
   .chip { border-radius: 99px; padding: 1px 7px; font-size: 11px; border: 1px solid currentColor; }
-  .chip.used { color: var(--ok); }
-  .chip.asked { color: var(--warn); }
-  .chip.misused { color: var(--accent); }
+  .chip.used, .chip.good, .chip.easy, .chip.known { color: var(--ok); }
+  .chip.asked, .chip.hard { color: var(--warn); }
+  .chip.misused, .chip.again, .chip.capped { color: var(--accent); }
   .chip.seen { color: var(--muted); }
   .marks { display: flex; gap: 6px; justify-content: flex-end; margin-top: 6px; }
   .marks button {
-    min-width: 44px; min-height: 36px; padding: 0; background: none;
-    border-color: var(--line); color: var(--muted); font-size: 16px; line-height: 1;
+    min-width: 52px; min-height: 36px; padding: 0 6px; background: none;
+    border-color: var(--line); color: var(--muted); font-size: 13px; line-height: 1;
   }
-  .marks button.used:hover, .marks button.used:active { color: var(--ok); border-color: var(--ok); }
-  .marks button.asked:hover, .marks button.asked:active { color: var(--accent); border-color: var(--accent); }
+  .marks button.again:hover, .marks button.again:active { color: var(--accent); border-color: var(--accent); }
+  .marks button.hard:hover, .marks button.hard:active { color: var(--warn); border-color: var(--warn); }
+  .marks button.good:hover, .marks button.good:active,
+  .marks button.easy:hover, .marks button.easy:active { color: var(--ok); border-color: var(--ok); }
   .marks button:disabled { opacity: .4; cursor: default; }
   .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
   #login { text-align: center; padding: 64px 0; }
@@ -66,7 +69,7 @@
 <main>
   <header>
     <h1>Learn</h1>
-    <input id="deck" aria-label="Deck" placeholder="deck">
+    <select id="deck" aria-label="Deck"></select>
     <button id="logout" hidden>Log out</button>
   </header>
   <div id="status"></div>
@@ -79,7 +82,7 @@
   <section id="content" hidden>
     <h2 id="session-title">This session</h2>
     <ul id="session"></ul>
-    <h2>Due</h2>
+    <h2>Due <span style="text-transform:none;letter-spacing:0">(keys 1–4 grade the outlined card)</span></h2>
     <ul id="due"></ul>
   </section>
 </main>
@@ -90,8 +93,9 @@ const MCP_URL = `${SERVER}/mcp`;
 // Preconfigured server-side (PRECONFIGURED_CLIENTS in raspberry-mcp), so no /register round-trip
 const CLIENT_ID = "learn-web";
 const POLL_MS = 5000;
-const HARD_EASE = 2.2;
-const SPEECH_LANGS = { japanese: "ja-JP" };
+const SPEECH_LANGS = { ja: "ja-JP" };
+const DECK_ALIASES = { japanese: "ja" };
+const GRADES = ["again", "hard", "good", "easy"];
 
 const $ = (id) => document.getElementById(id);
 const redirectUri = () => location.origin + location.pathname;
@@ -150,16 +154,22 @@ async function finishLogin(params) {
   });
 }
 
+// Refresh tokens rotate and a replayed one is rejected (401 invalid_grant), so parallel
+// callers must share one refresh rather than each spending the same token.
+let refreshing = null;
+
 async function accessToken() {
   const auth = store.get("auth");
   if (!auth) return null;
   if (auth.expires_at - Date.now() > 60_000) return auth.access_token;
-  try {
-    return (await tokenRequest({ grant_type: "refresh_token", refresh_token: auth.refresh_token })).access_token;
-  } catch {
-    store.del("auth");
-    return null;
-  }
+  refreshing ??= tokenRequest({ grant_type: "refresh_token", refresh_token: auth.refresh_token })
+    .then((a) => a.access_token, () => {
+      // Another tab may have rotated it already; only its stale copy failed.
+      if (store.get("auth")?.refresh_token === auth.refresh_token) store.del("auth");
+      return store.get("auth")?.access_token ?? null;
+    })
+    .finally(() => { refreshing = null; });
+  return refreshing;
 }
 
 // --- MCP ---
@@ -195,10 +205,14 @@ async function callTool(name, args) {
 
 // --- Rendering ---
 
+const currentDeck = () => $("deck").value;
+// Homographs and grammar carry a tag: "方#ほう"
+const splitItem = (item) => item.split("#");
+
 function speak(item) {
   if (!("speechSynthesis" in window)) return;
-  const u = new SpeechSynthesisUtterance(item.front);
-  u.lang = SPEECH_LANGS[item.deck] ?? "";
+  const u = new SpeechSynthesisUtterance(splitItem(item.item)[0]);
+  u.lang = SPEECH_LANGS[currentDeck()] ?? "";
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
 }
@@ -209,36 +223,64 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// While a grade is in flight, renders are held back so the keys can't hit a stale card.
+let grading = false;
+
+async function grade(item, event, buttons) {
+  if (grading) return;
+  grading = true;
+  buttons.forEach((x) => { x.disabled = true; });
+  try {
+    const res = await callTool("learn_log", { deck: currentDeck(), entries: [{ item: item.item, event }], source: "cards" });
+    if (res.rejected.length) throw new Error(`learn_log rejected: ${JSON.stringify(res.rejected)}`);
+  } catch (err) {
+    grading = false;
+    setStatus(err.message, true);
+    buttons.forEach((x) => { x.disabled = false; });
+    return;
+  }
+  grading = false;
+  await refresh();
+}
+
 function markButtons(item) {
-  const buttons = [["used", "✓", "Known"], ["asked", "✗", "Unknown"]].map(([event, label, title]) => {
-    const b = el("button", { className: event, title, ariaLabel: title }, label);
-    b.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      buttons.forEach((x) => { x.disabled = true; });
-      try {
-        await callTool("learn_log", { deck: $("deck").value.trim(), entries: [{ front: item.front, event }] });
-      } catch (err) {
-        setStatus(err.message, true);
-        buttons.forEach((x) => { x.disabled = false; });
-        return;
-      }
-      await refresh();
-    });
+  const buttons = GRADES.map((event, i) => {
+    const label = event[0].toUpperCase() + event.slice(1);
+    const b = el("button", { className: event, title: `${label} (${i + 1})`, ariaLabel: label }, label);
+    b.addEventListener("click", (e) => { e.stopPropagation(); grade(item, event, buttons); });
     return b;
   });
-  return el("div", { className: "marks" }, ...buttons);
+  const marks = el("div", { className: "marks" }, ...buttons);
+  marks.grade = (i) => grade(item, GRADES[i], buttons);
+  return marks;
+}
+
+function days(d) {
+  return d < 1 ? `${Math.max(1, Math.round(d * 24))}h` : d < 60 ? `${Math.round(d)}d` : `${Math.round(d / 30)}mo`;
+}
+
+function schedule(item) {
+  if (item.due == null) return "new";
+  const untilDue = (Date.parse(item.due) - Date.now()) / 86_400_000;
+  return `${untilDue <= 0 ? "due now" : `due in ${days(untilDue)}`} · S ${days(item.stability)}`;
 }
 
 function itemNode(item, events) {
-  const hard = item.ease < HARD_EASE || events?.some((e) => e === "asked" || e === "misused");
-  const chips = el("div", { className: "chips" }, ...(events ?? []).map((e) => el("span", { className: `chip ${e}` }, e)));
+  const hard = item.lapses > 0 || events?.some((e) => ["asked", "misused", "again"].includes(e));
+  const [word, tag] = splitItem(item.item);
+  const chips = el("div", { className: "chips" },
+    item.capped ? el("span", { className: "chip capped", title: "Only seen in passing; confirm it" }, "capped") : null,
+    ...(events ?? []).map((e) => el("span", { className: `chip ${e}` }, e)));
+  const marks = markButtons(item);
   const li = el("li", { className: hard ? "hard" : "", title: "Tap to hear" },
-    el("div", { className: "front" }, item.front, item.reading ? el("span", { className: "reading" }, item.reading) : null),
-    el("div", { className: "meta" }, chips, `ease ${item.ease.toFixed(2)}`, el("br"),
-       item.lapses ? `${item.lapses} lapse${item.lapses > 1 ? "s" : ""}` : "", markButtons(item)),
-    item.back ? el("div", { className: "back" }, item.back) : null,
+    el("div", { className: "front" }, word, item.reading ? el("span", { className: "reading" }, item.reading) : null,
+       tag ? el("span", { className: "reading" }, `#${tag}`) : null),
+    el("div", { className: "meta" }, chips, schedule(item), el("br"),
+       item.lapses ? `${item.lapses} lapse${item.lapses > 1 ? "s" : ""}` : "", marks),
+    item.gloss ? el("div", { className: "back" }, item.gloss) : null,
     item.note ? el("div", { className: "note" }, item.note) : null,
   );
+  li.grade = marks.grade;
   li.addEventListener("click", () => speak(item));
   return li;
 }
@@ -254,18 +296,34 @@ function showLoggedIn(loggedIn) {
   $("logout").hidden = !loggedIn;
 }
 
+function renderDecks(decks, deck = currentDeck()) {
+  const names = decks.map((d) => d.deck);
+  if (!names.includes(deck)) decks = [...decks, { deck, items: 0, due: 0 }];
+  const options = decks.map((d) => el("option", { value: d.deck }, `${d.deck} (${d.due ?? 0}/${d.items})`));
+  if ($("deck").textContent === options.map((o) => o.textContent).join("")) return;
+  $("deck").replaceChildren(...options);
+  $("deck").value = deck;
+}
+
+let refreshSeq = 0;
+
 async function refresh() {
-  const deck = $("deck").value.trim();
+  const deck = currentDeck();
   if (!deck || !store.get("auth")) return;
+  const seq = ++refreshSeq;
   try {
-    const [recent, due] = await Promise.all([
-      callTool("learn_recent", { deck }),
-      callTool("learn_due", { deck, limit: 30 }),
+    const [decks, recent, due] = await Promise.all([
+      callTool("learn_items", {}),
+      callTool("learn_items", { deck, view: "recent", source: "cards" }),
+      callTool("learn_items", { deck, view: "due", limit: 30 }),
     ]);
-    const sessionFronts = new Set(recent.items.map((i) => i.front));
+    if (seq !== refreshSeq || grading) return;
+    renderDecks(decks.decks);
     $("session-title").textContent = recent.session ? `This session (#${recent.session})` : "This session";
     renderList($("session"), [...recent.items].reverse().map((i) => itemNode(i, i.session_events)), "Nothing yet.");
-    renderList($("due"), due.items.filter((i) => !sessionFronts.has(i.front)).map((i) => itemNode(i)), "Nothing due.");
+    const dueNodes = due.items.map((i) => itemNode(i));
+    dueNodes[0]?.classList.add("current");
+    renderList($("due"), dueNodes, "Nothing due.");
     setStatus(`Updated ${new Date().toLocaleTimeString()}`);
     showLoggedIn(true);
   } catch (e) {
@@ -276,8 +334,14 @@ async function refresh() {
 
 // --- Boot ---
 
-$("deck").value = store.get("deck") ?? "japanese";
-$("deck").addEventListener("change", () => { store.set("deck", $("deck").value.trim()); refresh(); });
+const savedDeck = store.get("deck") ?? "ja";
+renderDecks([], DECK_ALIASES[savedDeck] ?? savedDeck);
+$("deck").addEventListener("change", () => { store.set("deck", currentDeck()); refresh(); });
+document.addEventListener("keydown", (e) => {
+  const i = "1234".indexOf(e.key);
+  if (i < 0 || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
+  $("due").querySelector("li.current")?.grade(i);
+});
 $("login-btn").addEventListener("click", login);
 $("logout").addEventListener("click", () => { store.del("auth"); showLoggedIn(false); setStatus(""); });
 
