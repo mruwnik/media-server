@@ -159,6 +159,13 @@ in
           limit_req zone=login burst=5 nodelay;
         '';
       };
+      # Language Lens extension sync (bearer auth, like /mcp)
+      locations."= /learn/sync" = {
+        proxyPass = "http://127.0.0.1:3001/learn/sync";
+        extraConfig = ''
+          proxy_intercept_errors off;
+        '';
+      };
       locations."/.well-known/" = {
         proxyPass = "http://127.0.0.1:3001/.well-known/";
         extraConfig = ''
