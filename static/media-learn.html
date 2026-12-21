@@ -64,6 +64,8 @@
   .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
   #login { text-align: center; padding: 64px 0; }
   #study { text-align: center; }
+  #limits { display: grid; gap: 6px; font-size: 14px; margin-bottom: 12px; }
+  #limits input { width: 5em; }
   #study-progress { font-size: 13px; color: var(--muted); margin: 8px 0 16px; }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px;
@@ -90,8 +92,14 @@
     <h1>Learn</h1>
     <select id="deck" aria-label="Deck"></select>
     <button class="primary" id="study-btn" hidden>Study</button>
+    <button id="limits-btn" hidden>Limits</button>
     <button id="logout" hidden>Log out</button>
   </header>
+  <form id="limits" hidden>
+    <label>New cards a day <input type="number" min="0" name="newPerDay"></label>
+    <label>Reviews a day <input type="number" min="0" name="reviewsPerDay"></label>
+    <label>No new cards while more than <input type="number" min="0" name="backlog"> are due (0: never pause)</label>
+  </form>
   <div id="status"></div>
 
   <section id="login" hidden>
@@ -325,16 +333,20 @@ function showLoggedIn(loggedIn) {
   $("study").hidden = !loggedIn || !study;
   $("study-btn").hidden = !loggedIn || !!study;
   $("logout").hidden = !loggedIn;
+  $("limits-btn").hidden = !loggedIn;
 }
 
 // --- Study (one card at a time, answer hidden) ---
 
-// Limits follow the Anki manual: no new cards while a backlog is due, since each one
+// Defaults follow the Anki manual: no new cards while a backlog is due, since each one
 // adds about ten reviews a day once it settles, and a daily review cap to clear it.
-const STUDY_LIMIT = 2000;
-const NEW_PER_DAY = 15;
-const REVIEWS_PER_DAY = 150;
-const BACKLOG = 100;
+const DEFAULT_LIMITS = { newPerDay: 15, reviewsPerDay: 150, backlog: 100 };
+const limits = () => ({ ...DEFAULT_LIMITS, ...store.get("limits") });
+// A new word waits until each of its kanji has a card at this stability (days): about two
+// passing reviews, or one Easy.
+const LEARNT_STABILITY = 3;
+const STUDY_LIMIT = 5000;
+const MORE = { reviews: 50, new: 10 };
 const GRADE_HINTS = { again: "forgot", hard: "recalled, slowly", good: "recalled", easy: "instantly" };
 
 // Per device, by the server's day (4am rollover).
@@ -350,17 +362,34 @@ function countToday(kind, delta = 1) {
 }
 
 const KANJI = /[\u4e00-\u9fff]/g;
+const kanjiOf = (item) => splitItem(item.item)[0].match(KANJI) ?? [];
 function newCost(item) {
   if (item.kind === "kanji") return 6 - (item.level || 0); // N5 → 1, unlisted → 6
-  const word = splitItem(item.item)[0];
-  return 10 + 10 * (word.match(KANJI)?.length ?? 0) + word.length;
+  return 10 + 10 * kanjiOf(item).length + splitItem(item.item)[0].length;
 }
 
 function budget(dueReviews) {
-  const t = today();
+  const t = today(), l = limits();
   return {
-    reviews: Math.max(0, REVIEWS_PER_DAY - t.reviews),
-    new: dueReviews > BACKLOG ? 0 : Math.max(0, NEW_PER_DAY - t.new),
+    reviews: Math.max(0, l.reviewsPerDay - t.reviews),
+    new: l.backlog && dueReviews > l.backlog ? 0 : Math.max(0, l.newPerDay - t.new),
+  };
+}
+
+// A kanji with no card of its own (々, or one never added) doesn't hold a word back.
+function lockedBy(items) {
+  const cards = new Map();
+  for (const i of items) {
+    const [front, tag] = splitItem(i.item);
+    if (i.kind === "kanji" || (!tag && front.length === 1)) cards.set(front, i);
+  }
+  return (item) => {
+    const front = splitItem(item.item)[0];
+    if (item.kind === "kanji" || front.length === 1) return [];
+    return kanjiOf(item).filter((k) => {
+      const card = cards.get(k);
+      return card && !card.retired && !(card.stability >= LEARNT_STABILITY);
+    });
   };
 }
 
@@ -398,24 +427,41 @@ async function startStudy() {
   let res;
   try {
     await flush();
-    res = await callTool("learn_items", { deck: currentDeck(), view: "due", limit: STUDY_LIMIT });
+    res = await callTool("learn_items", { deck: currentDeck(), view: "all", limit: STUDY_LIMIT });
   } catch (e) {
     if (e instanceof AuthError) showLoggedIn(false);
     return setStatus(e.message, true);
   }
+  const now = Date.now();
+  const live = res.items.filter((i) => !i.retired);
+  const locked = lockedBy(res.items);
   // Easiest first: reviews most likely remembered (FSRS simulations favour this order when
   // reviews are capped), then kanji by JLPT level, then words with the fewest kanji.
-  const reviews = res.items.filter((i) => i.due != null)
+  const reviews = live.filter((i) => i.due != null && Date.parse(i.due) <= now)
     .sort((a, b) => (b.retrievability ?? 0) - (a.retrievability ?? 0));
-  const fresh = res.items.filter((i) => i.due == null).sort((a, b) => newCost(a) - newCost(b));
+  const unseen = live.filter((i) => i.due == null);
+  const fresh = unseen.filter((i) => !locked(i).length).sort((a, b) => newCost(a) - newCost(b));
   const b = budget(reviews.length);
-  const picked = [...reviews.slice(0, b.reviews), ...fresh.slice(0, b.new)];
   study = {
-    deck: currentDeck(), queue: picked.map((item) => ({ item, relearn: false })),
-    done: 0, revealed: false, left: reviews.length - Math.min(reviews.length, b.reviews), undo: null,
+    deck: currentDeck(), queue: [], done: 0, revealed: false, undo: null,
+    pool: { reviews: reviews.slice(b.reviews), new: fresh.slice(b.new) },
+    locked: unseen.length - fresh.length,
   };
+  addCards([...reviews.slice(0, b.reviews), ...fresh.slice(0, b.new)]);
   setStatus("");
   showLoggedIn(true);
+  renderCard();
+}
+
+// Ahead of the Again cards waiting at the end.
+function addCards(items) {
+  const at = study.queue.findIndex((c) => c.relearn);
+  study.queue.splice(at < 0 ? study.queue.length : at, 0, ...items.map((item) => ({ item, relearn: false })));
+}
+
+function more(kind) {
+  addCards(study.pool[kind].splice(0, MORE[kind]));
+  study.undo = null;
   renderCard();
 }
 
@@ -444,8 +490,22 @@ function undo() {
 }
 
 function finishedText() {
-  if (study.left) return `Daily limit of ${REVIEWS_PER_DAY} reviews reached; ${study.left} more are due. Come back tomorrow.`;
-  return study.done ? `${study.done} cards reviewed. Nothing else is due.` : "Nothing is due.";
+  const { reviews, new: fresh } = study.pool;
+  const lines = [study.done ? `${study.done} cards reviewed.` : "Nothing left for today."];
+  if (reviews.length) lines.push(`Daily review limit reached; ${reviews.length} more are due.`);
+  if (fresh.length) lines.push(`${fresh.length} new cards are ready past today's limit.`);
+  if (study.locked === 1) lines.push("1 new word is waiting for its kanji.");
+  if (study.locked > 1) lines.push(`${study.locked} new words are waiting for their kanji.`);
+  return lines.join(" ");
+}
+
+function moreButtons() {
+  return ["reviews", "new"].filter((k) => study.pool[k].length).map((k) => {
+    const n = Math.min(MORE[k], study.pool[k].length);
+    const b = el("button", {}, `+${n} ${k === "new" ? "new" : "reviews"}`);
+    b.addEventListener("click", () => more(k));
+    return b;
+  });
 }
 
 function renderCard() {
@@ -461,7 +521,7 @@ function renderCard() {
       el("div", { className: "back" }, finishedText())));
     const back = el("button", { className: "primary" }, "Back");
     back.addEventListener("click", endStudy);
-    $("study-actions").replaceChildren(...[study.undo ? undoButton() : null, back].filter(Boolean));
+    $("study-actions").replaceChildren(...[study.undo ? undoButton() : null, ...moreButtons(), back].filter(Boolean));
     return;
   }
   const { item } = card;
@@ -557,9 +617,9 @@ async function refresh() {
     if (seq !== refreshSeq || grading) return;
     renderDecks(decks.decks);
     const counts = decks.decks.find((d) => d.deck === deck);
-    const b = budget(counts?.due ?? 0);
-    const reviews = Math.min(counts?.due ?? 0, b.reviews), fresh = Math.min(counts?.new ?? 0, b.new);
-    $("study-btn").textContent = `Study (${reviews}${fresh ? ` + ${fresh} new` : ""})`;
+    const dueCount = counts?.due ?? 0;
+    const b = budget(dueCount);
+    $("study-btn").textContent = `Study (${Math.min(dueCount, b.reviews)}${b.new && counts?.new ? " + new" : ""})`;
     $("session-title").textContent = recent.session ? `This session (#${recent.session})` : "This session";
     renderList($("session"), [...recent.items].reverse().map((i) => itemNode(i, i.session_events)), "Nothing yet.");
     const dueNodes = due.items.map((i) => itemNode(i));
@@ -579,7 +639,7 @@ const savedDeck = store.get("deck") ?? "ja";
 renderDecks([], DECK_ALIASES[savedDeck] ?? savedDeck);
 $("deck").addEventListener("change", () => { store.set("deck", currentDeck()); if (study) endStudy(); else refresh(); });
 document.addEventListener("keydown", (e) => {
-  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || ["SELECT", "INPUT"].includes(e.target.tagName)) return;
   const i = "1234".indexOf(e.key);
   if (study) {
     if (e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
@@ -592,6 +652,22 @@ document.addEventListener("keydown", (e) => {
   if (i >= 0) $("due").querySelector("li.current")?.grade(i);
 });
 $("study-btn").addEventListener("click", startStudy);
+$("limits-btn").addEventListener("click", () => {
+  const form = $("limits");
+  if (form.hidden) for (const [k, v] of Object.entries(limits())) form.elements[k].value = v;
+  form.hidden = !form.hidden;
+});
+$("limits").addEventListener("change", () => {
+  const form = $("limits");
+  const set = {};
+  for (const k of Object.keys(DEFAULT_LIMITS)) {
+    const v = parseInt(form.elements[k].value, 10);
+    if (v >= 0) set[k] = v;
+  }
+  store.set("limits", set);
+  refresh();
+});
+$("limits").addEventListener("submit", (e) => e.preventDefault());
 $("login-btn").addEventListener("click", login);
 $("logout").addEventListener("click", () => { store.del("auth"); study = null; showLoggedIn(false); setStatus(""); });
 
