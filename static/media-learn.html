@@ -63,6 +63,28 @@
   .marks button:disabled { opacity: .4; cursor: default; }
   .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
   #login { text-align: center; padding: 64px 0; }
+  #study { text-align: center; }
+  #limits { display: grid; gap: 6px; font-size: 14px; margin-bottom: 12px; }
+  #limits[hidden] { display: none; }
+  #limits input { width: 5em; }
+  #study-progress { font-size: 13px; color: var(--muted); margin: 8px 0 16px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 40px 16px; min-height: 260px; display: flex; flex-direction: column;
+    justify-content: center; gap: 10px; cursor: pointer;
+  }
+  .card.relearn { border-color: var(--warn); }
+  .card .front { font-size: 44px; }
+  .card .reading { font-size: 20px; margin: 0; }
+  .card .back { font-size: 20px; }
+  .card hr { width: 60%; border: none; border-top: 1px solid var(--line); margin: 6px auto; }
+  #study-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+  #study-actions button { min-width: 72px; min-height: 48px; }
+  .grade-hint { font-size: 11px; color: var(--muted); }
+  #study-actions .again { color: var(--accent); border-color: var(--accent); }
+  #study-actions .hard { color: var(--warn); border-color: var(--warn); }
+  #study-actions .good, #study-actions .easy { color: var(--ok); border-color: var(--ok); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 12px; }
 </style>
 </head>
 <body>
@@ -70,8 +92,15 @@
   <header>
     <h1>Learn</h1>
     <select id="deck" aria-label="Deck"></select>
+    <button class="primary" id="study-btn" hidden>Study</button>
+    <button id="limits-btn" hidden>Limits</button>
     <button id="logout" hidden>Log out</button>
   </header>
+  <form id="limits" hidden>
+    <label>New cards a day <input type="number" min="0" name="newPerDay"></label>
+    <label>Reviews a day <input type="number" min="0" name="reviewsPerDay"></label>
+    <label>No new cards while more than <input type="number" min="0" name="backlog"> are due (0: never pause)</label>
+  </form>
   <div id="status"></div>
 
   <section id="login" hidden>
@@ -84,6 +113,13 @@
     <ul id="session"></ul>
     <h2>Due <span style="text-transform:none;letter-spacing:0">(keys 1–4 grade the outlined card)</span></h2>
     <ul id="due"></ul>
+  </section>
+
+  <section id="study" hidden>
+    <div id="study-progress"></div>
+    <div id="study-card"></div>
+    <div id="study-actions"></div>
+    <div class="hint">Space shows the answer · 1–4 grade · Backspace undoes · Esc ends · tap the word to hear it</div>
   </section>
 </main>
 
@@ -187,6 +223,7 @@ async function callTool(name, args) {
       Accept: "application/json, text/event-stream",
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name, arguments: args } }),
+    keepalive: true, // a grade flushed as the tab closes still lands
   });
   if (resp.status === 401) { store.del("auth"); throw new AuthError("Session expired"); }
   if (!resp.ok) throw new Error(`${name}: HTTP ${resp.status}`);
@@ -211,7 +248,8 @@ const splitItem = (item) => item.split("#");
 
 function speak(item) {
   if (!("speechSynthesis" in window)) return;
-  const u = new SpeechSynthesisUtterance(splitItem(item.item)[0]);
+  // Speech engines guess kanji readings, often wrongly; the saved kana is what's being learnt.
+  const u = new SpeechSynthesisUtterance(item.reading || splitItem(item.item)[0]);
   u.lang = SPEECH_LANGS[currentDeck()] ?? "";
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
@@ -292,8 +330,268 @@ function renderList(ul, nodes, emptyText) {
 
 function showLoggedIn(loggedIn) {
   $("login").hidden = loggedIn;
-  $("content").hidden = !loggedIn;
+  $("content").hidden = !loggedIn || !!study;
+  $("study").hidden = !loggedIn || !study;
+  $("study-btn").hidden = !loggedIn || !!study;
   $("logout").hidden = !loggedIn;
+  $("limits-btn").hidden = !loggedIn;
+}
+
+// --- Study (one card at a time, answer hidden) ---
+
+// Defaults follow the Anki manual: no new cards while a backlog is due, since each one
+// adds about ten reviews a day once it settles, and a daily review cap to clear it.
+const DEFAULT_LIMITS = { newPerDay: 15, reviewsPerDay: 150, backlog: 100 };
+const limits = () => ({ ...DEFAULT_LIMITS, ...store.get("limits") });
+// A new word waits until each of its kanji has a card at this stability (days): about two
+// passing reviews, or one Easy.
+const LEARNT_STABILITY = 3;
+const STUDY_LIMIT = 5000;
+const MORE = { reviews: 50, new: 10 };
+const GRADE_HINTS = { again: "forgot", hard: "recalled, slowly", good: "recalled", easy: "instantly" };
+
+// Per device, by the server's day (4am rollover).
+const studyDay = () => new Date(Date.now() - 4 * 3_600_000).toLocaleDateString("sv");
+function today() {
+  const t = store.get("study-today");
+  return t?.day === studyDay() ? t : { day: studyDay(), new: 0, reviews: 0 };
+}
+function countToday(kind, delta = 1) {
+  const t = today();
+  t[kind] += delta;
+  store.set("study-today", t);
+}
+
+const KANJI = /[\u4e00-\u9fff]/g;
+const kanjiOf = (item) => splitItem(item.item)[0].match(KANJI) ?? [];
+function newCost(item) {
+  if (item.kind === "kanji") return 6 - (item.level || 0); // N5 → 1, unlisted → 6
+  return 10 + 10 * kanjiOf(item).length + splitItem(item.item)[0].length;
+}
+
+function budget(dueReviews) {
+  const t = today(), l = limits();
+  return {
+    reviews: Math.max(0, l.reviewsPerDay - t.reviews),
+    new: l.backlog && dueReviews > l.backlog ? 0 : Math.max(0, l.newPerDay - t.new),
+  };
+}
+
+// A kanji with no card of its own (々, or one never added) doesn't hold a word back.
+function lockedBy(items) {
+  const cards = new Map();
+  for (const i of items) {
+    const [front, tag] = splitItem(i.item);
+    if (i.kind === "kanji" || (!tag && front.length === 1)) cards.set(front, i);
+  }
+  return (item) => {
+    const front = splitItem(item.item)[0];
+    if (item.kind === "kanji" || front.length === 1) return [];
+    return kanjiOf(item).filter((k) => {
+      const card = cards.get(k);
+      return card && !card.retired && !(card.stability >= LEARNT_STABILITY);
+    });
+  };
+}
+
+// Grades wait here until the next one, so the last can be undone; the server has no undo.
+// ts keeps the moment of grading. A day folds to one verdict (any fail wins), so an Again
+// card comes back at the session's end as unlogged practice.
+let outbox = [];
+let sending = Promise.resolve();
+
+function flush() {
+  const batch = outbox.splice(0);
+  if (!batch.length) return sending;
+  const byDeck = new Map();
+  batch.forEach((g) => byDeck.set(g.deck, [...(byDeck.get(g.deck) ?? []), g]));
+  sending = sending.then(async () => {
+    for (const [deck, grades] of byDeck) {
+      try {
+        const res = await callTool("learn_log", { deck, entries: grades.map((g) => g.entry), source: "cards" });
+        if (res.rejected.length) setStatus(`learn_log rejected: ${JSON.stringify(res.rejected)}`, true);
+        grades.forEach((g) => g.isNew && countToday("new"));
+      } catch (err) {
+        outbox.unshift(...grades);
+        if (err instanceof AuthError) { study = null; showLoggedIn(false); }
+        setStatus(`Grades not saved yet: ${err.message}`, true);
+      }
+    }
+  });
+  return sending;
+}
+
+let study = null; // { deck, queue: [{item, relearn}], done, revealed, left, undo }
+
+async function startStudy() {
+  setStatus("Loading cards…");
+  let res;
+  try {
+    await flush();
+    res = await callTool("learn_items", { deck: currentDeck(), view: "all", limit: STUDY_LIMIT });
+  } catch (e) {
+    if (e instanceof AuthError) showLoggedIn(false);
+    return setStatus(e.message, true);
+  }
+  const now = Date.now();
+  const live = res.items.filter((i) => !i.retired);
+  const locked = lockedBy(res.items);
+  // Easiest first: reviews most likely remembered (FSRS simulations favour this order when
+  // reviews are capped), then kanji by JLPT level, then words with the fewest kanji.
+  const reviews = live.filter((i) => i.due != null && Date.parse(i.due) <= now)
+    .sort((a, b) => (b.retrievability ?? 0) - (a.retrievability ?? 0));
+  const unseen = live.filter((i) => i.due == null);
+  const fresh = unseen.filter((i) => !locked(i).length).sort((a, b) => newCost(a) - newCost(b));
+  const b = budget(reviews.length);
+  study = {
+    deck: currentDeck(), queue: [], done: 0, revealed: false, undo: null,
+    pool: { reviews: reviews.slice(b.reviews), new: fresh.slice(b.new) },
+    locked: unseen.length - fresh.length,
+  };
+  addCards([...reviews.slice(0, b.reviews), ...fresh.slice(0, b.new)]);
+  setStatus("");
+  showLoggedIn(true);
+  renderCard();
+}
+
+// Ahead of the Again cards waiting at the end.
+function addCards(items) {
+  const at = study.queue.findIndex((c) => c.relearn);
+  study.queue.splice(at < 0 ? study.queue.length : at, 0, ...items.map((item) => ({ item, relearn: false })));
+}
+
+function more(kind) {
+  addCards(study.pool[kind].splice(0, MORE[kind]));
+  study.undo = null;
+  renderCard();
+}
+
+async function endStudy() {
+  study = null;
+  showLoggedIn(true);
+  await flush();
+  refresh();
+}
+
+function undo() {
+  if (!study?.undo) return;
+  const { snapshot, graded } = study.undo;
+  if (graded) {
+    const at = outbox.indexOf(graded);
+    if (at < 0) {
+      study.undo = null;
+      renderCard();
+      return setStatus("That grade was already saved (the tab was hidden), so it can't be undone.", true);
+    }
+    outbox.splice(at, 1);
+    if (!graded.isNew) countToday("reviews", -1);
+  }
+  Object.assign(study, snapshot, { revealed: true, undo: null });
+  renderCard();
+}
+
+function finishedText() {
+  const { reviews, new: fresh } = study.pool;
+  const lines = [study.done ? `${study.done} cards reviewed.` : "Nothing left for today."];
+  if (reviews.length) lines.push(`Daily review limit reached; ${reviews.length} more are due.`);
+  if (fresh.length) lines.push(`${fresh.length} new cards are ready past today's limit.`);
+  if (study.locked === 1) lines.push("1 new word is waiting for its kanji.");
+  if (study.locked > 1) lines.push(`${study.locked} new words are waiting for their kanji.`);
+  return lines.join(" ");
+}
+
+function moreButtons() {
+  return ["reviews", "new"].filter((k) => study.pool[k].length).map((k) => {
+    const n = Math.min(MORE[k], study.pool[k].length);
+    const b = el("button", {}, `+${n} ${k === "new" ? "new" : "reviews"}`);
+    b.addEventListener("click", () => more(k));
+    return b;
+  });
+}
+
+function renderCard() {
+  const card = study.queue[0];
+  const relearning = study.queue.filter((c) => c.relearn).length;
+  $("study-progress").textContent = card
+    ? `${study.done} done · ${study.queue.length - relearning} left` + (relearning ? ` · ${relearning} again` : "")
+    : "";
+  if (!card) {
+    flush();
+    $("study-card").replaceChildren(el("div", { className: "card" },
+      el("div", { className: "front" }, "お疲れ様"),
+      el("div", { className: "back" }, finishedText())));
+    const back = el("button", { className: "primary" }, "Back");
+    back.addEventListener("click", endStudy);
+    $("study-actions").replaceChildren(...[study.undo ? undoButton() : null, ...moreButtons(), back].filter(Boolean));
+    return;
+  }
+  const { item } = card;
+  const [word, tag] = splitItem(item.item);
+  const face = el("div", { className: "card" + (card.relearn ? " relearn" : "") },
+    el("div", { className: "front" }, word),
+    tag ? el("div", { className: "reading" }, `#${tag}`) : null);
+  if (study.revealed) {
+    face.append(...[
+      el("hr"),
+      item.reading ? el("div", { className: "reading" }, item.reading) : null,
+      el("div", { className: "back" }, item.gloss || item.keys?.join(", ") || "(no meaning saved)"),
+      item.note ? el("div", { className: "note" }, item.note) : null,
+    ].filter(Boolean));
+  }
+  face.addEventListener("click", () => (study.revealed ? speak(item) : reveal()));
+  $("study-card").replaceChildren(face);
+
+  const actions = study.undo ? [undoButton()] : [];
+  if (!study.revealed) {
+    const show = el("button", { className: "primary" }, "Show answer");
+    show.addEventListener("click", reveal);
+    actions.push(show);
+  } else {
+    actions.push(...GRADES.map((event, i) => {
+      const label = event[0].toUpperCase() + event.slice(1);
+      const b = el("button", { className: event, title: `${label} (${i + 1})` },
+        label, el("div", { className: "grade-hint" }, GRADE_HINTS[event]));
+      b.addEventListener("click", () => studyGrade(i));
+      return b;
+    }));
+  }
+  $("study-actions").replaceChildren(...actions);
+}
+
+function undoButton() {
+  const b = el("button", { title: "Undo last grade (Backspace)" }, "Undo");
+  b.addEventListener("click", undo);
+  return b;
+}
+
+function reveal() {
+  if (!study?.queue.length || study.revealed) return;
+  study.revealed = true;
+  speak(study.queue[0].item);
+  renderCard();
+}
+
+function studyGrade(i) {
+  if (!study?.revealed || !study.queue.length) return;
+  flush();
+  const card = study.queue[0];
+  const event = GRADES[i];
+  const snapshot = { queue: [...study.queue], done: study.done };
+  let graded = null;
+  if (!card.relearn) {
+    graded = {
+      deck: study.deck, isNew: card.item.due == null,
+      entry: { item: card.item.item, event, ts: new Date().toISOString() },
+    };
+    outbox.push(graded);
+    if (!graded.isNew) countToday("reviews");
+  }
+  study.undo = { snapshot, graded };
+  study.queue.shift();
+  if (event === "again") study.queue.push({ item: card.item, relearn: true });
+  else study.done += 1;
+  study.revealed = false;
+  renderCard();
 }
 
 function renderDecks(decks, deck = currentDeck()) {
@@ -309,7 +607,7 @@ let refreshSeq = 0;
 
 async function refresh() {
   const deck = currentDeck();
-  if (!deck || !store.get("auth")) return;
+  if (!deck || !store.get("auth") || study) return;
   const seq = ++refreshSeq;
   try {
     const [decks, recent, due] = await Promise.all([
@@ -319,6 +617,10 @@ async function refresh() {
     ]);
     if (seq !== refreshSeq || grading) return;
     renderDecks(decks.decks);
+    const counts = decks.decks.find((d) => d.deck === deck);
+    const dueCount = counts?.due ?? 0;
+    const b = budget(dueCount);
+    $("study-btn").textContent = `Study (${Math.min(dueCount, b.reviews)}${b.new && counts?.new ? " + new" : ""})`;
     $("session-title").textContent = recent.session ? `This session (#${recent.session})` : "This session";
     renderList($("session"), [...recent.items].reverse().map((i) => itemNode(i, i.session_events)), "Nothing yet.");
     const dueNodes = due.items.map((i) => itemNode(i));
@@ -336,14 +638,39 @@ async function refresh() {
 
 const savedDeck = store.get("deck") ?? "ja";
 renderDecks([], DECK_ALIASES[savedDeck] ?? savedDeck);
-$("deck").addEventListener("change", () => { store.set("deck", currentDeck()); refresh(); });
+$("deck").addEventListener("change", () => { store.set("deck", currentDeck()); if (study) endStudy(); else refresh(); });
 document.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || ["SELECT", "INPUT"].includes(e.target.tagName)) return;
   const i = "1234".indexOf(e.key);
-  if (i < 0 || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
-  $("due").querySelector("li.current")?.grade(i);
+  if (study) {
+    if (e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
+    if (e.key === "Escape") return endStudy();
+    if (e.key === "Backspace") { e.preventDefault(); return undo(); }
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); return reveal(); }
+    if (i >= 0) studyGrade(i);
+    return;
+  }
+  if (i >= 0) $("due").querySelector("li.current")?.grade(i);
 });
+$("study-btn").addEventListener("click", startStudy);
+$("limits-btn").addEventListener("click", () => {
+  const form = $("limits");
+  if (form.hidden) for (const [k, v] of Object.entries(limits())) form.elements[k].value = v;
+  form.hidden = !form.hidden;
+});
+$("limits").addEventListener("change", () => {
+  const form = $("limits");
+  const set = {};
+  for (const k of Object.keys(DEFAULT_LIMITS)) {
+    const v = parseInt(form.elements[k].value, 10);
+    if (v >= 0) set[k] = v;
+  }
+  store.set("limits", set);
+  refresh();
+});
+$("limits").addEventListener("submit", (e) => e.preventDefault());
 $("login-btn").addEventListener("click", login);
-$("logout").addEventListener("click", () => { store.del("auth"); showLoggedIn(false); setStatus(""); });
+$("logout").addEventListener("click", () => { store.del("auth"); study = null; showLoggedIn(false); setStatus(""); });
 
 (async () => {
   const params = new URLSearchParams(location.search);
@@ -356,7 +683,7 @@ $("logout").addEventListener("click", () => { store.del("auth"); showLoggedIn(fa
   showLoggedIn(!!store.get("auth"));
   await refresh();
   setInterval(() => { if (!document.hidden) refresh(); }, POLL_MS);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); else refresh(); });
 })();
 </script>
 </body>
