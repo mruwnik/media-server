@@ -75,8 +75,9 @@
   .card .reading { font-size: 20px; margin: 0; }
   .card .back { font-size: 20px; }
   .card hr { width: 60%; border: none; border-top: 1px solid var(--line); margin: 6px auto; }
-  #study-actions { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
+  #study-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
   #study-actions button { min-width: 72px; min-height: 48px; }
+  .grade-hint { font-size: 11px; color: var(--muted); }
   #study-actions .again { color: var(--accent); border-color: var(--accent); }
   #study-actions .hard { color: var(--warn); border-color: var(--warn); }
   #study-actions .good, #study-actions .easy { color: var(--ok); border-color: var(--ok); }
@@ -109,7 +110,7 @@
     <div id="study-progress"></div>
     <div id="study-card"></div>
     <div id="study-actions"></div>
-    <div class="hint">Space shows the answer · 1–4 grade · Esc ends · tap the word to hear it</div>
+    <div class="hint">Space shows the answer · 1–4 grade · Backspace undoes · Esc ends · tap the word to hear it</div>
   </section>
 </main>
 
@@ -213,6 +214,7 @@ async function callTool(name, args) {
       Accept: "application/json, text/event-stream",
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name, arguments: args } }),
+    keepalive: true, // a grade flushed as the tab closes still lands
   });
   if (resp.status === 401) { store.del("auth"); throw new AuthError("Session expired"); }
   if (!resp.ok) throw new Error(`${name}: HTTP ${resp.status}`);
@@ -326,41 +328,113 @@ function showLoggedIn(loggedIn) {
 
 // --- Study (one card at a time, answer hidden) ---
 
-// A day folds to one verdict (any fail wins), so an Again card comes back at the end of
-// the session as practice and its later grades are not logged.
+// Limits follow the Anki manual: no new cards while a backlog is due, since each one
+// adds about ten reviews a day once it settles, and a daily review cap to clear it.
 const STUDY_LIMIT = 2000;
-// The server only budgets items the extension creates, so cards cap new ones here.
 const NEW_PER_DAY = 15;
-// The server's day rolls over at 4am local.
+const REVIEWS_PER_DAY = 150;
+const BACKLOG = 100;
+const GRADE_HINTS = { again: "forgot", hard: "recalled, slowly", good: "recalled", easy: "instantly" };
+
+// Per device, by the server's day (4am rollover).
 const studyDay = () => new Date(Date.now() - 4 * 3_600_000).toLocaleDateString("sv");
-const newToday = () => { const n = store.get("new-today"); return n?.day === studyDay() ? n.count : 0; };
-const countNew = () => store.set("new-today", { day: studyDay(), count: newToday() + 1 });
-let study = null; // { queue: [{item, relearn}], done, revealed, busy }
+function today() {
+  const t = store.get("study-today");
+  return t?.day === studyDay() ? t : { day: studyDay(), new: 0, reviews: 0 };
+}
+function countToday(kind, delta = 1) {
+  const t = today();
+  t[kind] += delta;
+  store.set("study-today", t);
+}
+
+function budget(dueReviews) {
+  const t = today();
+  return {
+    reviews: Math.max(0, REVIEWS_PER_DAY - t.reviews),
+    new: dueReviews > BACKLOG ? 0 : Math.max(0, NEW_PER_DAY - t.new),
+  };
+}
+
+// Grades wait here until the next one, so the last can be undone; the server has no undo.
+// ts keeps the moment of grading. A day folds to one verdict (any fail wins), so an Again
+// card comes back at the session's end as unlogged practice.
+let outbox = [];
+let sending = Promise.resolve();
+
+function flush() {
+  const batch = outbox.splice(0);
+  if (!batch.length) return sending;
+  const byDeck = new Map();
+  batch.forEach((g) => byDeck.set(g.deck, [...(byDeck.get(g.deck) ?? []), g]));
+  sending = sending.then(async () => {
+    for (const [deck, grades] of byDeck) {
+      try {
+        const res = await callTool("learn_log", { deck, entries: grades.map((g) => g.entry), source: "cards" });
+        if (res.rejected.length) setStatus(`learn_log rejected: ${JSON.stringify(res.rejected)}`, true);
+        grades.forEach((g) => g.isNew && countToday("new"));
+      } catch (err) {
+        outbox.unshift(...grades);
+        if (err instanceof AuthError) { study = null; showLoggedIn(false); }
+        setStatus(`Grades not saved yet: ${err.message}`, true);
+      }
+    }
+  });
+  return sending;
+}
+
+let study = null; // { deck, queue: [{item, relearn}], done, revealed, left, undo }
 
 async function startStudy() {
   setStatus("Loading cards…");
   let res;
   try {
+    await flush();
     res = await callTool("learn_items", { deck: currentDeck(), view: "due", limit: STUDY_LIMIT });
   } catch (e) {
     if (e instanceof AuthError) showLoggedIn(false);
     return setStatus(e.message, true);
   }
   const reviews = res.items.filter((i) => i.due != null);
-  const fresh = res.items.filter((i) => i.due == null).slice(0, Math.max(0, NEW_PER_DAY - newToday()));
-  // Spread new cards through the reviews so a backlog doesn't push them out of every session.
-  const queue = reviews.map((item) => ({ item, relearn: false }));
-  fresh.forEach((item, i) => queue.splice(Math.round(((i + 1) * queue.length) / (fresh.length + 1)) + i, 0, { item, relearn: false }));
-  study = { deck: currentDeck(), queue, done: 0, revealed: false, busy: false };
+  const fresh = res.items.filter((i) => i.due == null);
+  const b = budget(reviews.length);
+  const picked = [...reviews.slice(0, b.reviews), ...fresh.slice(0, b.new)];
+  study = {
+    deck: currentDeck(), queue: picked.map((item) => ({ item, relearn: false })),
+    done: 0, revealed: false, left: reviews.length - Math.min(reviews.length, b.reviews), undo: null,
+  };
   setStatus("");
   showLoggedIn(true);
   renderCard();
 }
 
-function endStudy() {
+async function endStudy() {
   study = null;
   showLoggedIn(true);
+  await flush();
   refresh();
+}
+
+function undo() {
+  if (!study?.undo) return;
+  const { snapshot, graded } = study.undo;
+  if (graded) {
+    const at = outbox.indexOf(graded);
+    if (at < 0) {
+      study.undo = null;
+      renderCard();
+      return setStatus("That grade was already saved (the tab was hidden), so it can't be undone.", true);
+    }
+    outbox.splice(at, 1);
+    if (!graded.isNew) countToday("reviews", -1);
+  }
+  Object.assign(study, snapshot, { revealed: true, undo: null });
+  renderCard();
+}
+
+function finishedText() {
+  if (study.left) return `Daily limit of ${REVIEWS_PER_DAY} reviews reached; ${study.left} more are due. Come back tomorrow.`;
+  return study.done ? `${study.done} cards reviewed. Nothing else is due.` : "Nothing is due.";
 }
 
 function renderCard() {
@@ -370,12 +444,13 @@ function renderCard() {
     ? `${study.done} done · ${study.queue.length - relearning} left` + (relearning ? ` · ${relearning} again` : "")
     : "";
   if (!card) {
+    flush();
     $("study-card").replaceChildren(el("div", { className: "card" },
       el("div", { className: "front" }, "お疲れ様"),
-      el("div", { className: "back" }, study.done ? `${study.done} cards reviewed. Nothing else is due.` : "Nothing is due.")));
+      el("div", { className: "back" }, finishedText())));
     const back = el("button", { className: "primary" }, "Back");
     back.addEventListener("click", endStudy);
-    $("study-actions").replaceChildren(back);
+    $("study-actions").replaceChildren(...[study.undo ? undoButton() : null, back].filter(Boolean));
     return;
   }
   const { item } = card;
@@ -394,18 +469,27 @@ function renderCard() {
   face.addEventListener("click", () => (study.revealed ? speak(item) : reveal()));
   $("study-card").replaceChildren(face);
 
+  const actions = study.undo ? [undoButton()] : [];
   if (!study.revealed) {
     const show = el("button", { className: "primary" }, "Show answer");
     show.addEventListener("click", reveal);
-    $("study-actions").replaceChildren(show);
+    actions.push(show);
   } else {
-    $("study-actions").replaceChildren(...GRADES.map((event, i) => {
+    actions.push(...GRADES.map((event, i) => {
       const label = event[0].toUpperCase() + event.slice(1);
-      const b = el("button", { className: event, title: `${label} (${i + 1})`, disabled: study.busy }, label);
+      const b = el("button", { className: event, title: `${label} (${i + 1})` },
+        label, el("div", { className: "grade-hint" }, GRADE_HINTS[event]));
       b.addEventListener("click", () => studyGrade(i));
       return b;
     }));
   }
+  $("study-actions").replaceChildren(...actions);
+}
+
+function undoButton() {
+  const b = el("button", { title: "Undo last grade (Backspace)" }, "Undo");
+  b.addEventListener("click", undo);
+  return b;
 }
 
 function reveal() {
@@ -415,32 +499,26 @@ function reveal() {
   renderCard();
 }
 
-async function studyGrade(i) {
-  const session = study;
-  if (!session?.revealed || session.busy || !session.queue.length) return;
-  const card = session.queue[0];
+function studyGrade(i) {
+  if (!study?.revealed || !study.queue.length) return;
+  flush();
+  const card = study.queue[0];
   const event = GRADES[i];
+  const snapshot = { queue: [...study.queue], done: study.done };
+  let graded = null;
   if (!card.relearn) {
-    session.busy = true;
-    renderCard();
-    try {
-      const res = await callTool("learn_log", { deck: session.deck, entries: [{ item: card.item.item, event }], source: "cards" });
-      if (res.rejected.length) throw new Error(`learn_log rejected: ${JSON.stringify(res.rejected)}`);
-    } catch (err) {
-      session.busy = false;
-      if (err instanceof AuthError) { study = null; showLoggedIn(false); }
-      else if (study === session) renderCard();
-      return setStatus(err.message, true);
-    }
-    session.busy = false;
-    if (card.item.due == null) countNew();
-    if (study !== session) return;
-    setStatus("");
+    graded = {
+      deck: study.deck, isNew: card.item.due == null,
+      entry: { item: card.item.item, event, ts: new Date().toISOString() },
+    };
+    outbox.push(graded);
+    if (!graded.isNew) countToday("reviews");
   }
-  session.queue.shift();
-  if (event === "again") session.queue.push({ item: card.item, relearn: true });
-  else session.done += 1;
-  session.revealed = false;
+  study.undo = { snapshot, graded };
+  study.queue.shift();
+  if (event === "again") study.queue.push({ item: card.item, relearn: true });
+  else study.done += 1;
+  study.revealed = false;
   renderCard();
 }
 
@@ -468,8 +546,9 @@ async function refresh() {
     if (seq !== refreshSeq || grading) return;
     renderDecks(decks.decks);
     const counts = decks.decks.find((d) => d.deck === deck);
-    const newLeft = Math.min(counts?.new ?? 0, Math.max(0, NEW_PER_DAY - newToday()));
-    $("study-btn").textContent = `Study (${counts?.due ?? 0}${newLeft ? ` + ${newLeft} new` : ""})`;
+    const b = budget(counts?.due ?? 0);
+    const reviews = Math.min(counts?.due ?? 0, b.reviews), fresh = Math.min(counts?.new ?? 0, b.new);
+    $("study-btn").textContent = `Study (${reviews}${fresh ? ` + ${fresh} new` : ""})`;
     $("session-title").textContent = recent.session ? `This session (#${recent.session})` : "This session";
     renderList($("session"), [...recent.items].reverse().map((i) => itemNode(i, i.session_events)), "Nothing yet.");
     const dueNodes = due.items.map((i) => itemNode(i));
@@ -494,6 +573,7 @@ document.addEventListener("keydown", (e) => {
   if (study) {
     if (e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
     if (e.key === "Escape") return endStudy();
+    if (e.key === "Backspace") { e.preventDefault(); return undo(); }
     if (e.key === " " || e.key === "Enter") { e.preventDefault(); return reveal(); }
     if (i >= 0) studyGrade(i);
     return;
@@ -515,7 +595,7 @@ $("logout").addEventListener("click", () => { store.del("auth"); study = null; s
   showLoggedIn(!!store.get("auth"));
   await refresh();
   setInterval(() => { if (!document.hidden) refresh(); }, POLL_MS);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); else refresh(); });
 })();
 </script>
 </body>
