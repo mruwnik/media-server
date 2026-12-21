@@ -326,11 +326,11 @@ function showLoggedIn(loggedIn) {
 
 // --- Study (one card at a time, answer hidden) ---
 
-// Only the day's first verdict reaches the schedule, so an Again card comes back at the
-// end of the session as practice and its later grades are not logged.
+// A day folds to one verdict (any fail wins), so an Again card comes back at the end of
+// the session as practice and its later grades are not logged.
 const STUDY_LIMIT = 2000;
-// Matches the server's introduction budget; the server doesn't cap first grades from cards.
-const NEW_PER_DAY = 5;
+// The server only budgets items the extension creates, so cards cap new ones here.
+const NEW_PER_DAY = 15;
 // The server's day rolls over at 4am local.
 const studyDay = () => new Date(Date.now() - 4 * 3_600_000).toLocaleDateString("sv");
 const newToday = () => { const n = store.get("new-today"); return n?.day === studyDay() ? n.count : 0; };
@@ -348,7 +348,9 @@ async function startStudy() {
   }
   const reviews = res.items.filter((i) => i.due != null);
   const fresh = res.items.filter((i) => i.due == null).slice(0, Math.max(0, NEW_PER_DAY - newToday()));
-  const queue = [...reviews, ...fresh].map((item) => ({ item, relearn: false }));
+  // Spread new cards through the reviews so a backlog doesn't push them out of every session.
+  const queue = reviews.map((item) => ({ item, relearn: false }));
+  fresh.forEach((item, i) => queue.splice(Math.round(((i + 1) * queue.length) / (fresh.length + 1)) + i, 0, { item, relearn: false }));
   study = { deck: currentDeck(), queue, done: 0, revealed: false, busy: false };
   setStatus("");
   showLoggedIn(true);
@@ -385,7 +387,7 @@ function renderCard() {
     face.append(...[
       el("hr"),
       item.reading ? el("div", { className: "reading" }, item.reading) : null,
-      el("div", { className: "back" }, item.gloss || "(no gloss)"),
+      el("div", { className: "back" }, item.gloss || item.keys?.join(", ") || "(no meaning saved)"),
       item.note ? el("div", { className: "note" }, item.note) : null,
     ].filter(Boolean));
   }
@@ -490,6 +492,7 @@ document.addEventListener("keydown", (e) => {
   if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
   const i = "1234".indexOf(e.key);
   if (study) {
+    if (e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
     if (e.key === "Escape") return endStudy();
     if (e.key === " " || e.key === "Enter") { e.preventDefault(); return reveal(); }
     if (i >= 0) studyGrade(i);
@@ -499,7 +502,7 @@ document.addEventListener("keydown", (e) => {
 });
 $("study-btn").addEventListener("click", startStudy);
 $("login-btn").addEventListener("click", login);
-$("logout").addEventListener("click", () => { store.del("auth"); showLoggedIn(false); setStatus(""); });
+$("logout").addEventListener("click", () => { store.del("auth"); study = null; showLoggedIn(false); setStatus(""); });
 
 (async () => {
   const params = new URLSearchParams(location.search);
