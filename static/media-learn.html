@@ -438,15 +438,17 @@ async function startStudy() {
   const locked = lockedBy(res.items);
   // Easiest first: reviews most likely remembered (FSRS simulations favour this order when
   // reviews are capped), then kanji by JLPT level, then words with the fewest kanji.
-  const reviews = live.filter((i) => i.due != null && Date.parse(i.due) <= now)
-    .sort((a, b) => (b.retrievability ?? 0) - (a.retrievability ?? 0));
+  // Words, started or not, wait until their kanji are learnt.
+  const dueAll = live.filter((i) => i.due != null && Date.parse(i.due) <= now);
   const unseen = live.filter((i) => i.due == null);
+  const reviews = dueAll.filter((i) => !locked(i).length)
+    .sort((a, b) => (b.retrievability ?? 0) - (a.retrievability ?? 0));
   const fresh = unseen.filter((i) => !locked(i).length).sort((a, b) => newCost(a) - newCost(b));
   const b = budget(reviews.length);
   study = {
     deck: currentDeck(), queue: [], done: 0, revealed: false, undo: null,
     pool: { reviews: reviews.slice(b.reviews), new: fresh.slice(b.new) },
-    locked: unseen.length - fresh.length,
+    locked: dueAll.length + unseen.length - reviews.length - fresh.length,
   };
   addCards([...reviews.slice(0, b.reviews), ...fresh.slice(0, b.new)]);
   setStatus("");
@@ -495,8 +497,8 @@ function finishedText() {
   const lines = [study.done ? `${study.done} cards reviewed.` : "Nothing left for today."];
   if (reviews.length) lines.push(`Daily review limit reached; ${reviews.length} more are due.`);
   if (fresh.length) lines.push(`${fresh.length} new cards are ready past today's limit.`);
-  if (study.locked === 1) lines.push("1 new word is waiting for its kanji.");
-  if (study.locked > 1) lines.push(`${study.locked} new words are waiting for their kanji.`);
+  if (study.locked === 1) lines.push("1 word is waiting for its kanji.");
+  if (study.locked > 1) lines.push(`${study.locked} words are waiting for their kanji.`);
   return lines.join(" ");
 }
 
