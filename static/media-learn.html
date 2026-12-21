@@ -239,7 +239,8 @@ const splitItem = (item) => item.split("#");
 
 function speak(item) {
   if (!("speechSynthesis" in window)) return;
-  const u = new SpeechSynthesisUtterance(splitItem(item.item)[0]);
+  // Speech engines guess kanji readings, often wrongly; the saved kana is what's being learnt.
+  const u = new SpeechSynthesisUtterance(item.reading || splitItem(item.item)[0]);
   u.lang = SPEECH_LANGS[currentDeck()] ?? "";
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
