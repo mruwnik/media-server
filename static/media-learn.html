@@ -63,6 +63,24 @@
   .marks button:disabled { opacity: .4; cursor: default; }
   .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
   #login { text-align: center; padding: 64px 0; }
+  #study { text-align: center; }
+  #study-progress { font-size: 13px; color: var(--muted); margin: 8px 0 16px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 40px 16px; min-height: 260px; display: flex; flex-direction: column;
+    justify-content: center; gap: 10px; cursor: pointer;
+  }
+  .card.relearn { border-color: var(--warn); }
+  .card .front { font-size: 44px; }
+  .card .reading { font-size: 20px; margin: 0; }
+  .card .back { font-size: 20px; }
+  .card hr { width: 60%; border: none; border-top: 1px solid var(--line); margin: 6px auto; }
+  #study-actions { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
+  #study-actions button { min-width: 72px; min-height: 48px; }
+  #study-actions .again { color: var(--accent); border-color: var(--accent); }
+  #study-actions .hard { color: var(--warn); border-color: var(--warn); }
+  #study-actions .good, #study-actions .easy { color: var(--ok); border-color: var(--ok); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 12px; }
 </style>
 </head>
 <body>
@@ -70,6 +88,7 @@
   <header>
     <h1>Learn</h1>
     <select id="deck" aria-label="Deck"></select>
+    <button class="primary" id="study-btn" hidden>Study</button>
     <button id="logout" hidden>Log out</button>
   </header>
   <div id="status"></div>
@@ -84,6 +103,13 @@
     <ul id="session"></ul>
     <h2>Due <span style="text-transform:none;letter-spacing:0">(keys 1–4 grade the outlined card)</span></h2>
     <ul id="due"></ul>
+  </section>
+
+  <section id="study" hidden>
+    <div id="study-progress"></div>
+    <div id="study-card"></div>
+    <div id="study-actions"></div>
+    <div class="hint">Space shows the answer · 1–4 grade · Esc ends · tap the word to hear it</div>
   </section>
 </main>
 
@@ -292,8 +318,128 @@ function renderList(ul, nodes, emptyText) {
 
 function showLoggedIn(loggedIn) {
   $("login").hidden = loggedIn;
-  $("content").hidden = !loggedIn;
+  $("content").hidden = !loggedIn || !!study;
+  $("study").hidden = !loggedIn || !study;
+  $("study-btn").hidden = !loggedIn || !!study;
   $("logout").hidden = !loggedIn;
+}
+
+// --- Study (one card at a time, answer hidden) ---
+
+// Only the day's first verdict reaches the schedule, so an Again card comes back at the
+// end of the session as practice and its later grades are not logged.
+const STUDY_LIMIT = 2000;
+// Matches the server's introduction budget; the server doesn't cap first grades from cards.
+const NEW_PER_DAY = 5;
+// The server's day rolls over at 4am local.
+const studyDay = () => new Date(Date.now() - 4 * 3_600_000).toLocaleDateString("sv");
+const newToday = () => { const n = store.get("new-today"); return n?.day === studyDay() ? n.count : 0; };
+const countNew = () => store.set("new-today", { day: studyDay(), count: newToday() + 1 });
+let study = null; // { queue: [{item, relearn}], done, revealed, busy }
+
+async function startStudy() {
+  setStatus("Loading cards…");
+  let res;
+  try {
+    res = await callTool("learn_items", { deck: currentDeck(), view: "due", limit: STUDY_LIMIT });
+  } catch (e) {
+    if (e instanceof AuthError) showLoggedIn(false);
+    return setStatus(e.message, true);
+  }
+  const reviews = res.items.filter((i) => i.due != null);
+  const fresh = res.items.filter((i) => i.due == null).slice(0, Math.max(0, NEW_PER_DAY - newToday()));
+  const queue = [...reviews, ...fresh].map((item) => ({ item, relearn: false }));
+  study = { deck: currentDeck(), queue, done: 0, revealed: false, busy: false };
+  setStatus("");
+  showLoggedIn(true);
+  renderCard();
+}
+
+function endStudy() {
+  study = null;
+  showLoggedIn(true);
+  refresh();
+}
+
+function renderCard() {
+  const card = study.queue[0];
+  const relearning = study.queue.filter((c) => c.relearn).length;
+  $("study-progress").textContent = card
+    ? `${study.done} done · ${study.queue.length - relearning} left` + (relearning ? ` · ${relearning} again` : "")
+    : "";
+  if (!card) {
+    $("study-card").replaceChildren(el("div", { className: "card" },
+      el("div", { className: "front" }, "お疲れ様"),
+      el("div", { className: "back" }, study.done ? `${study.done} cards reviewed. Nothing else is due.` : "Nothing is due.")));
+    const back = el("button", { className: "primary" }, "Back");
+    back.addEventListener("click", endStudy);
+    $("study-actions").replaceChildren(back);
+    return;
+  }
+  const { item } = card;
+  const [word, tag] = splitItem(item.item);
+  const face = el("div", { className: "card" + (card.relearn ? " relearn" : "") },
+    el("div", { className: "front" }, word),
+    tag ? el("div", { className: "reading" }, `#${tag}`) : null);
+  if (study.revealed) {
+    face.append(...[
+      el("hr"),
+      item.reading ? el("div", { className: "reading" }, item.reading) : null,
+      el("div", { className: "back" }, item.gloss || "(no gloss)"),
+      item.note ? el("div", { className: "note" }, item.note) : null,
+    ].filter(Boolean));
+  }
+  face.addEventListener("click", () => (study.revealed ? speak(item) : reveal()));
+  $("study-card").replaceChildren(face);
+
+  if (!study.revealed) {
+    const show = el("button", { className: "primary" }, "Show answer");
+    show.addEventListener("click", reveal);
+    $("study-actions").replaceChildren(show);
+  } else {
+    $("study-actions").replaceChildren(...GRADES.map((event, i) => {
+      const label = event[0].toUpperCase() + event.slice(1);
+      const b = el("button", { className: event, title: `${label} (${i + 1})`, disabled: study.busy }, label);
+      b.addEventListener("click", () => studyGrade(i));
+      return b;
+    }));
+  }
+}
+
+function reveal() {
+  if (!study?.queue.length || study.revealed) return;
+  study.revealed = true;
+  speak(study.queue[0].item);
+  renderCard();
+}
+
+async function studyGrade(i) {
+  const session = study;
+  if (!session?.revealed || session.busy || !session.queue.length) return;
+  const card = session.queue[0];
+  const event = GRADES[i];
+  if (!card.relearn) {
+    session.busy = true;
+    renderCard();
+    try {
+      const res = await callTool("learn_log", { deck: session.deck, entries: [{ item: card.item.item, event }], source: "cards" });
+      if (res.rejected.length) throw new Error(`learn_log rejected: ${JSON.stringify(res.rejected)}`);
+    } catch (err) {
+      session.busy = false;
+      if (err instanceof AuthError) { study = null; showLoggedIn(false); }
+      else if (study === session) renderCard();
+      return setStatus(err.message, true);
+    }
+    session.busy = false;
+    if (card.item.due == null) countNew();
+    if (study !== session) return;
+    setStatus("");
+  }
+  session.queue.shift();
+  if (event === "again") session.queue.push({ item: card.item, relearn: true });
+  else session.done += 1;
+  session.revealed = false;
+  renderCard();
 }
 
 function renderDecks(decks, deck = currentDeck()) {
@@ -309,7 +455,7 @@ let refreshSeq = 0;
 
 async function refresh() {
   const deck = currentDeck();
-  if (!deck || !store.get("auth")) return;
+  if (!deck || !store.get("auth") || study) return;
   const seq = ++refreshSeq;
   try {
     const [decks, recent, due] = await Promise.all([
@@ -319,6 +465,9 @@ async function refresh() {
     ]);
     if (seq !== refreshSeq || grading) return;
     renderDecks(decks.decks);
+    const counts = decks.decks.find((d) => d.deck === deck);
+    const newLeft = Math.min(counts?.new ?? 0, Math.max(0, NEW_PER_DAY - newToday()));
+    $("study-btn").textContent = `Study (${counts?.due ?? 0}${newLeft ? ` + ${newLeft} new` : ""})`;
     $("session-title").textContent = recent.session ? `This session (#${recent.session})` : "This session";
     renderList($("session"), [...recent.items].reverse().map((i) => itemNode(i, i.session_events)), "Nothing yet.");
     const dueNodes = due.items.map((i) => itemNode(i));
@@ -336,12 +485,19 @@ async function refresh() {
 
 const savedDeck = store.get("deck") ?? "ja";
 renderDecks([], DECK_ALIASES[savedDeck] ?? savedDeck);
-$("deck").addEventListener("change", () => { store.set("deck", currentDeck()); refresh(); });
+$("deck").addEventListener("change", () => { store.set("deck", currentDeck()); if (study) endStudy(); else refresh(); });
 document.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
   const i = "1234".indexOf(e.key);
-  if (i < 0 || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
-  $("due").querySelector("li.current")?.grade(i);
+  if (study) {
+    if (e.key === "Escape") return endStudy();
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); return reveal(); }
+    if (i >= 0) studyGrade(i);
+    return;
+  }
+  if (i >= 0) $("due").querySelector("li.current")?.grade(i);
 });
+$("study-btn").addEventListener("click", startStudy);
 $("login-btn").addEventListener("click", login);
 $("logout").addEventListener("click", () => { store.del("auth"); showLoggedIn(false); setStatus(""); });
 
