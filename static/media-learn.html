@@ -349,6 +349,13 @@ function countToday(kind, delta = 1) {
   store.set("study-today", t);
 }
 
+const KANJI = /[\u4e00-\u9fff]/g;
+function newCost(item) {
+  if (item.kind === "kanji") return 6 - (item.level || 0); // N5 → 1, unlisted → 6
+  const word = splitItem(item.item)[0];
+  return 10 + 10 * (word.match(KANJI)?.length ?? 0) + word.length;
+}
+
 function budget(dueReviews) {
   const t = today();
   return {
@@ -396,8 +403,11 @@ async function startStudy() {
     if (e instanceof AuthError) showLoggedIn(false);
     return setStatus(e.message, true);
   }
-  const reviews = res.items.filter((i) => i.due != null);
-  const fresh = res.items.filter((i) => i.due == null);
+  // Easiest first: reviews most likely remembered (FSRS simulations favour this order when
+  // reviews are capped), then kanji by JLPT level, then words with the fewest kanji.
+  const reviews = res.items.filter((i) => i.due != null)
+    .sort((a, b) => (b.retrievability ?? 0) - (a.retrievability ?? 0));
+  const fresh = res.items.filter((i) => i.due == null).sort((a, b) => newCost(a) - newCost(b));
   const b = budget(reviews.length);
   const picked = [...reviews.slice(0, b.reviews), ...fresh.slice(0, b.new)];
   study = {
