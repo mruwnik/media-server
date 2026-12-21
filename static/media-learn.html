@@ -377,7 +377,8 @@ function budget(dueReviews) {
   };
 }
 
-// A kanji with no card of its own (々, or one never added) doesn't hold a word back.
+// Only compounds wait: a word with one kanji (見る, 劇) is learnt alongside it. A kanji with
+// no card of its own (々, or one never added) doesn't hold a word back.
 function lockedBy(items) {
   const cards = new Map();
   for (const i of items) {
@@ -385,9 +386,9 @@ function lockedBy(items) {
     if (i.kind === "kanji" || (!tag && front.length === 1)) cards.set(front, i);
   }
   return (item) => {
-    const front = splitItem(item.item)[0];
-    if (item.kind === "kanji" || front.length === 1) return [];
-    return kanjiOf(item).filter((k) => {
+    const kanji = kanjiOf(item);
+    if (item.kind === "kanji" || kanji.length < 2) return [];
+    return kanji.filter((k) => {
       const card = cards.get(k);
       return card && !card.retired && !(card.stability >= LEARNT_STABILITY);
     });
